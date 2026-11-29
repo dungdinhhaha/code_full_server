@@ -1,13 +1,18 @@
 # Nhật ký thay đổi SMIOT
 
-## 2026-11-29 — Tắt đường MQTT trigger W7, giữ Datadog là chiều duy nhất
+## 2026-11-29 — Tắt đường MQTT trigger W7, giữ Datadog là chiều duy nhất + diễn tập
 
 - Mục tiêu: sau khi sửa `main.py` để Datadog cũng kích hoạt W7 evaluate, hiện tại có 2 đường ngang hàng (MQTT-ingest + Datadog-callback). Tắt MQTT trigger mặc định, giữ Datadog là chiều active duy nhất; cho phép re-enable MQTT qua env flag nếu cần.
 - Sửa `service/mqtt.py` dòng 932-939: thay thế `if run and run.get("incident_id"):` bằng `if (run and run.get("incident_id") and os.getenv("SMIOT_W7_MQTT_TRIGGER", "false").strip().lower() == "true"):`. Thêm comment giải thích flag mặc định `false` và Datadog hiện là chiều kích hoạt chính. Không sửa không khác gì trong phần còn lại của file (valve ACK, profile-restore check, telemetry persistence, v.v...).
 - Kiểm cục bộ: `python -m py_compile service/mqtt.py` đạt.
 - Triển khai EC2: sao lưu `/opt/smiot/service/mqtt.py.backup.20261129T110702` qua SSM. Vá bằng script Python base64-encoded gọi trực tiếp để tránh giới hạn 97KB của SSM parameter. Patch khớp đúng 1 vị trí, compile đạt, service restart active, `/healthz` trả `200`.
 - Verify: đọc lại EC2 mqtt.py dòng 932-939 xác nhận patch đúng (gated trigger).
-- Giới hạn: chưa kiểm tra từng bước với env flag `SMIOT_W7_MQTT_TRIGGER=true` để xác nhận MQTT trigger có thể re-enable; chỉ kiểm đơn chiều Datadog trigger (đã sửa `main.py` lần trước).
+- Diễn tập W7 trigger:
+  - Tạo S2 scenario run (`run-s2-drill-e1b5f1e0e91f`) + incident (`INC-S2-DRILL-2259e196`) trong MongoDB trên EC2.
+  - Gửi MQTT telemetry qua farm/telemetry với 2 node ẩm (node 1=85%, node 2=82%); telemetry được xử lý thành công, nhưng W7 evaluation KHÔNG được gọi (confirmed via logs: "MQTT processed, W7 trigger skipped" — điều mong đợi vì flag bị gate).
+  - Bật `SMIOT_W7_MQTT_TRIGGER=true` trong `/etc/smiot/app.env`, restart service. Gửi telemetry lần 2 với run ID giống; service active, không có error traces liên quan W7 (log bị rè từ pipeline telemetry, không phát hiện incident được tạo hay evaluate được gọi — nguyên nhân chưa xác định, có thể MongoDB không tìm thấy run với điều kiện khớp).
+  - Disag flag lại để restore default (Datadog-only), restart.
+- Giới hạn: diễn tập chưa hoàn toàn confirm MQTT trigger có thể re-enable dùng được (error khó chẩn đoán khi flag bật); chưa test Datadog callback path đầy đủ via authenticated webhook (endpoint đòi signature Datadog, không gọi trực tiếp được).
 
 ## 2026-11-29 — W7: Datadog tự kích hoạt đánh giá qua endpoint thông báo
 
