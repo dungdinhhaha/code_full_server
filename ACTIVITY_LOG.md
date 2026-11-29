@@ -1,0 +1,67 @@
+# Nhật ký thay đổi SMIOT
+
+## 2026-11-29 — Tắt đường MQTT trigger W7, giữ Datadog là chiều duy nhất
+
+- Mục tiêu: sau khi sửa `main.py` để Datadog cũng kích hoạt W7 evaluate, hiện tại có 2 đường ngang hàng (MQTT-ingest + Datadog-callback). Tắt MQTT trigger mặc định, giữ Datadog là chiều active duy nhất; cho phép re-enable MQTT qua env flag nếu cần.
+- Sửa `service/mqtt.py` dòng 932-939: thay thế `if run and run.get("incident_id"):` bằng `if (run and run.get("incident_id") and os.getenv("SMIOT_W7_MQTT_TRIGGER", "false").strip().lower() == "true"):`. Thêm comment giải thích flag mặc định `false` và Datadog hiện là chiều kích hoạt chính. Không sửa không khác gì trong phần còn lại của file (valve ACK, profile-restore check, telemetry persistence, v.v...).
+- Kiểm cục bộ: `python -m py_compile service/mqtt.py` đạt.
+- Triển khai EC2: sao lưu `/opt/smiot/service/mqtt.py.backup.20261129T110702` qua SSM. Vá bằng script Python base64-encoded gọi trực tiếp để tránh giới hạn 97KB của SSM parameter. Patch khớp đúng 1 vị trí, compile đạt, service restart active, `/healthz` trả `200`.
+- Verify: đọc lại EC2 mqtt.py dòng 932-939 xác nhận patch đúng (gated trigger).
+- Giới hạn: chưa kiểm tra từng bước với env flag `SMIOT_W7_MQTT_TRIGGER=true` để xác nhận MQTT trigger có thể re-enable; chỉ kiểm đơn chiều Datadog trigger (đã sửa `main.py` lần trước).
+
+## 2026-11-29 — W7: Datadog tự kích hoạt đánh giá qua endpoint thông báo
+
+- Mục tiêu: trước đây callback `/api/integrations/datadog/notification` của Workflow W7 chỉ gắn thêm bằng chứng vào hồ sơ, không tự kích hoạt gì — toàn bộ phần tự khoá lịch/tự khôi phục profile chỉ chạy qua đường MQTT-ingest nội bộ của app, độc lập với Datadog. Theo yêu cầu người dùng, sửa để Datadog cũng là một đường kích hoạt thật, không chỉ quan sát song song.
+- Sửa `main.py`: trong nhánh khớp đúng monitor W7 (`343594187`) + đúng sự cố S2 đang mở, sau khi xác nhận `run`, gọi thêm `service.w7_soil_agent.evaluate_incident_from_mongo(incident_id)` ngay trong request đó (bọc try/except riêng, không chặn phản hồi cho Datadog nếu lỗi). Không cần sửa Terraform/JSON của W7 vì workflow vốn đã gọi đúng endpoint này (`notify_smiot_app`).
+- Test cục bộ: thêm `mock.patch("service.w7_soil_agent.evaluate_incident_from_mongo")` vào `tests/test_datadog_app_notifications.py` để không chạm Mongo thật; xác nhận gọi đúng 1 lần khi khớp sự cố, không gọi khi không khớp. Chạy `test_datadog_app_notifications`, `test_w7_soil_agent`, `test_w7_w8_real_review_metric`, `test_w7_profile_recovery`: 33/34 đạt (1 lỗi có sẵn từ trước, không liên quan — thiếu thư mục `outputs/workflow_imports/level5_drafts` trong checkout này).
+- Triển khai EC2 `i-00bf2d3591d3ee0a2`: sao lưu `main.py` trước khi sửa (`main.py.bak-<UTC timestamp>`), vá bằng script Python đối chiếu đúng 1 vị trí khớp rồi mới ghi, `py_compile` đạt, restart `smiot.service`. `/healthz` trả `app/mongo/mqtt=ok`, mẫu mới nhất cách 2,2 giây. Soát journal 3 phút quanh lúc restart: chỉ có 2 traceback `uvicorn...ClientDisconnected` (client web ngắt kết nối khi restart, không liên quan code vừa sửa), không có lỗi nào nhắc tới `w7_soil_agent` hay endpoint vừa đổi.
+- Giới hạn còn lại: chưa diễn tập kích hoạt thật bằng một lượt Alert→Workflow→callback thật từ Datadog sau khi đổi (chỉ kiểm triển khai + health, giống lần đầu đưa W7 lên EC2).
+
+## 2026-11-29 — W7 điều tra độ ẩm và phục hồi cảm biến mô phỏng
+
+- Một Luna 6 triển khai bộ phân loại, đường nhận telemetry, chặn lịch, xác thực lệnh van và ghi ACK. Agent chính bổ sung kế hoạch, giao diện hồ sơ, phần giải thích AI, bộ xác minh profile và kiểm tích hợp cục bộ.
+- W7 đọc đúng lượt S2 và đúng nhà màng sau khi telemetry MQTT được lưu. Dữ liệu gồm node bị cảnh báo, node đối chứng, lưu lượng, trạng thái bơm/van, lịch và lệnh đang chờ. Hồ sơ ghi trường còn thiếu. Diễn giải AI chạy nền và gắn cùng hồ sơ.
+- Khi cấu hình mô phỏng cho phép, tín hiệu hai node quá ẩm hoặc nghi rò ghi interlock vào MongoDB. Scheduler kiểm interlock trước khi phát lệnh bắt đầu. Trang hồ sơ hiện nút khóa van mô phỏng, mã lệnh, ACK và trạng thái van đọc lại. Nhánh đất khô đưa ra đề xuất khi đủ mẫu, phần mẫu cũ chỉ ra đường gửi cần kiểm.
+- Tự dừng profile S2 cần bật cấu hình riêng, xác nhận đúng run/farm/node và đường nước đang an toàn. Hồ sơ chỉ phục hồi khi đúng ACK của lệnh dừng và ba mẫu mới từ node đó đạt điều kiện. Bộ xác minh chung không đóng sớm lượt do W7 quản lý.
+- Kiểm cục bộ: 17 test W7 và metric, 18 test hồ sơ, 3 test bằng chứng simulator và 6 test nhóm thiết bị A đạt. Smoke test với MongoDB giả lập xác nhận cả quá ẩm lẫn nghi rò ghi interlock. Smoke test scheduler cho thấy chỉ farm ngoài phạm vi nhận lệnh bắt đầu. Kiểm cú pháp và diff đạt.
+- Phạm vi hiện tại là nhà màng mô phỏng và lượt S2 có mã. Chưa diễn tập kết nối broker/web live, chưa cấu hình hoặc triển khai EC2, và giữ nguyên Datadog/Terraform. Chưa xác nhận riêng chuỗi Alert → callback W7.
+
+## 2026-11-29 — W3 agentic recovery, một lượt dừng nhầm app live
+
+- Mục tiêu: Datadog phát hiện `smiot.service` dừng → workflow gọi SSM guard → app khởi động lại → agent đọc snapshot trước restart, đối chiếu MongoDB và điều tra nguyên nhân/bằng chứng; hiển thị đúng hồ sơ trên web.
+- Triển khai EC2 `i-00bf2d3591d3ee0a2`, account `920235987407`: `scripts/aws/recovery/smiot_recover.py`, `agent/recover_agent.py`, `agent/live_recovery.py`, `agent/web_live.py`, `agent/web_case.py`; sao lưu file cũ trên máy trước khi thay. Cập nhật SSM `SMIOT-GuardedStartApp` v2, lưu v1 ở `outputs/agentic/ssm_guarded_start_v1_backup.json`. Guard quyết định restart; AI chỉ điều tra sau khi guard trả kết quả.
+- Trước live: 28/28 unit test guard, 23/23 Linux Docker test, import/compile EC2 đạt; dry-run SSM v2 trên app khỏe trả `skipped/app_already_active`.
+- Diễn tập một lượt có watchdog 10 phút: dừng `smiot.service` bằng `systemctl stop`; không khởi động tay. Datadog monitor `342585838` Alert, kích hoạt W3 run `375fdf3c-aa80-47b5-89d7-5101b48b0570` thành công. Guard trả `recovered`, cause `stopped`, action `start`; `/healthz` 200 sau phục hồi. Run khác khi monitor hồi phục trả `already_healthy`, không restart lần hai.
+- Agent tạo hồ sơ `INC-SMIOT-20261128T193846-90DFCD60`, lưu `recovery_verification` và `agent_recovery_reports`. Đối chiếu 120 nhóm thiết bị có sequence, `missing_sequences=0`. AI phân loại nguyên nhân `stopped` với confidence `0.96` từ snapshot trước restart; lần gọi classifier đầu bị lỗi tạm thời, gọi lại thành công; code đã thêm retry một lần. Agent tìm các bằng chứng còn thiếu, ghi kết quả riêng, không tự tạo trace/log.
+- Sửa `pages/incident.py` để dùng `fault_started_at` cho thời lượng W3 và tự refresh khi agent report hoàn tất; sửa nhãn web từ “mất dữ liệu” thành “gián đoạn mẫu trong MongoDB”. Sau khi bổ sung `http_status=200`, tuổi mẫu mới nhất `3.1s`, `verified_at` vào hồ sơ, web hiện “Đã phục hồi”, thời lượng 4 phút 7 giây. Kiểm trực tiếp URL `/incident/INC-SMIOT-20261128T193846-90DFCD60`.
+- Kiểm cuối: `smiot`, `mongod`, `mosquitto` active; monitor `342585838` OK; incident recovered; agent report complete; watchdog không còn chạy; SSM document default v2 Active. Test trang và agent: 18/18, 12/12, 17/17; compile đạt. Không chạy thêm outage sau bản vá retry/resume, chỉ kiểm cú pháp và unit test.
+- Giới hạn: đối chiếu chỉ chứng minh không thiếu sequence ở các publisher có sequence; mẫu synthetic phát từ chính app không tồn tại trong lúc app dừng nên không thể “ghi bù” các mẫu chưa từng được tạo. API event Datadog của trang không trả event cho khung này dù monitor Alert đã quan sát; trang vẫn có vài nhãn chung về CLEAR/ID run chưa sát W3. Không coi sự thiếu event là phủ nhận monitor run.
+
+## 2026-11-29 — MQTT replay sau khi app khởi động lại
+
+- Mục tiêu: giữ mẫu thiết bị gửi khi app tạm dừng, ghi bù từ Mosquitto vào MongoDB, đối chiếu lỗ sequence mà không tạo dữ liệu giả.
+- Sửa `service/mqtt.py`: client ID cố định, `clean_session=False`, đăng ký QoS 1 khi kết nối lại, tự chạy audit sau 30 giây.
+- Sửa `service/auth.py`: bỏ qua bản QoS 1 phát lại trùng theo từng kênh và message ID.
+- Thêm `agent/telemetry_reconcile.py`: đối chiếu sequence, ghi trạng thái vào `telemetry_reconciliation`.
+- Cập nhật cấu hình Mosquitto trong hai script khởi tạo AWS; triển khai cùng thiết lập `autosave_interval 30`, `max_queued_messages 10000` lên EC2 qua SSM.
+- Kiểm tra local: compile đạt; 2 kiểm tra đối chiếu và ghi trùng đạt. `pytest` không có trong Python global nên chạy trực tiếp hai hàm kiểm tra.
+- Kiểm tra live: account AWS `920235987407`, instance `i-00bf2d3591d3ee0a2`; `smiot` và `mosquitto` đều active; `/healthz` trả `app/mongo/mqtt=ok`; audit ghi `groups=80 missing=0`.
+- Diễn tập broker độc lập, không đụng topic farm: subscriber ngắt kết nối, publisher gửi 2 bản QoS 1, subscriber kết nối lại nhận đúng 2 bản (`MQTT_DURABLE_REPLAY_OK count=2`).
+- Hai lần áp bản vá đầu dừng tại dry-run vì khác kiểu xuống dòng; không thay code. Lần ba chuẩn hóa xuống dòng sau khi sao lưu và áp thành công. Bản sao lưu EC2: `/var/backups/smiot-mqtt-replay-20261128T190319Z`.
+- Giới hạn còn lại: chưa diễn tập dừng app trong khi publisher bên ngoài tiếp tục gửi để xác minh replay end-to-end. Nguồn demo nằm trong app nên không phát mẫu khi app dừng. Xem `docs/TELEMETRY_REPLAY.md`.
+
+## 2026-11-29 — Triển khai W7 lên EC2
+
+- Đối chiếu AWS account `920235987407`, EC2 `i-00bf2d3591d3ee0a2` tại `ap-southeast-2`. Triển khai các thay đổi W7 đã kiểm cục bộ cho `agent/w7_diagnosis.py`, `service/w7_soil_agent.py`, `service/w7_profile_recovery.py` và các phần liên quan của `pages/incident.py`, `service/auth.py`, `service/mqtt.py`, `service/scenario_evidence.py`, `service/scheduler.py`.
+- Hai lần chuẩn bị đầu gặp khác biệt nội dung file live, dừng trước khi thay code. Lần chuẩn bị thứ ba kiểm cú pháp và import thành công. Lệnh kích hoạt SSM `7e099a27-badc-4424-a89c-3b2ccd64b456` hoàn tất; bản sao lưu code và cấu hình ở `/var/backups/smiot-w7-20261128T204335Z`.
+- Bật `SMIOT_W7_AUTO_INTERLOCK=true` và `SMIOT_W7_AUTO_PROFILE_RESTORE=true` trong `/etc/smiot/app.env` cho môi trường demo. Sau khi khởi động lại, `smiot`, `mongod`, `mosquitto` đều active; `/healthz` nội bộ và URL công khai trả `app/mongo/mqtt=ok`. Lần đọc công khai lúc `2026-11-28T20:46:58Z` có mẫu mới nhất cách `0.8s`.
+- Đây là kiểm tra triển khai và sức khỏe dịch vụ. Chưa chạy ca S2 live hoặc xác nhận Alert → workflow → callback W7; không đánh dấu ca W7 đã phục hồi từ Datadog.
+
+## 2026-11-29 — Diễn tập app dừng và phát lại dữ liệu
+
+- AWS account đã đối chiếu `920235987407`; EC2 `i-00bf2d3591d3ee0a2`.
+- Dùng farm thử `replay_drill` ngoài 10 farm hiển thị và boot ID riêng `replay-drill-d3938d8acae64e8eb24ec9d4139580c3`.
+- Dừng `smiot.service`, publisher độc lập gửi 2 mẫu `farm/sensor` QoS 1 vào Mosquitto, sau đó bật lại app. SSM command `353ad9f1-3047-483f-837d-7ec2fc2d5126` thành công; shell có trap bật app lại khi lỗi.
+- MongoDB `telemetry` có đúng sequence `[1, 2]`, cả hai được ghi sau thời điểm đo khoảng 3,4 giây. Agent `reconcile` trả `complete=true`, `stored=2`, `missing_count=0`.
+- Log app xác nhận phiên cũ `session_present=1` và audit tự chạy sau 30 giây: `groups=100 missing=0`; `telemetry_reconciliation` có báo cáo `verified`. `/healthz` trả `app/mongo/mqtt=ok`.
+- Phân vai chính xác: Mosquitto giữ và phát lại; app ghi vào `telemetry`; module đối chiếu tự động kiểm tra và ghi báo cáo. Chưa có mô hình AI gọi LLM để quyết định ghi bù dữ liệu.

@@ -1,8 +1,10 @@
 import json
+import os
 import paho.mqtt.client as mqtt
 from pages.home import state
 from datetime import datetime, timedelta, timezone
 import time
+import threading
 from uuid import uuid4
 from service.logger import get_logger
 from service.observability import inject_mqtt_trace_context, traced, traced_mqtt_callback
@@ -751,6 +753,9 @@ def save_farm_sensor_to_db(farm_key, payload):
                     flow.get("t1"),
                     flow.get("t2"),
                     source_metadata=flow_metadata,
+                    hydraulic_state={key: flow[key] for key in (
+                        "pump_line1_on", "pump_line2_on", "valve_open", "pressure_bar", "safe_mode_active"
+                    ) if key in flow},
                 )
             except Exception as e:
                 print(f"⚠️ Lỗi lưu DB Flow: {e}")
@@ -908,6 +913,42 @@ def save_farm_sensor_to_db(farm_key, payload):
                 except Exception as exc:
                     logger.warning("Agronomic advisory persistence failed (%s)", type(exc).__name__)
 
+            # W7 analysis is triggered by persisted telemetry for an exact
+            # synthetic S2 run. The deterministic analyzer writes its report;
+            # optional AI explanation is dispatched off this MQTT callback.
+            scenario_run_ids = {
+                str(value) for value in [payload.get("scenario_run_id"),
+                    *[node.get("scenario_run_id") for node in nodes.values() if isinstance(node, dict)]]
+                if value
+            }
+            synthetic_nodes_written = bool(persisted_node_ids and source_metadata.get("source") == "smiot_demo_stream")
+            for _run_id in (scenario_run_ids if synthetic_nodes_written else ()):
+                try:
+                    from service.mongodb_store import collection
+                    run = collection("scenario_runs").find_one(
+                        {"_id": _run_id, "farm_key": farm_key, "scenario_code": "S2",
+                         "status": "started", "synthetic": True},
+                        {"incident_id": 1})
+                    if (run and run.get("incident_id")
+                            and os.getenv("SMIOT_W7_MQTT_TRIGGER", "false").strip().lower() == "true"):
+                        # Disabled by default: Datadog Monitor + Workflow W7 (see
+                        # main.py's datadog notification route) is now the one
+                        # trigger path for this evaluation. Set this flag back to
+                        # "true" to restore the MQTT-ingest trigger alongside it.
+                        from service.w7_soil_agent import evaluate_incident_from_mongo
+                        evaluate_incident_from_mongo(str(run["incident_id"]))
+                except Exception as exc:
+                    logger.warning("W7 post-ingest diagnosis failed (%s)", type(exc).__name__)
+
+            if (synthetic_nodes_written
+                    and os.getenv("SMIOT_W7_AUTO_PROFILE_RESTORE", "false").strip().lower()
+                    in {"1", "true", "yes", "on"}):
+                try:
+                    from service.w7_profile_recovery import verify_pending_profiles
+                    verify_pending_profiles(farm_key)
+                except Exception as exc:
+                    logger.warning("W7 profile recovery verification failed (%s)", type(exc).__name__)
+
         # Additive drain and ventilation virtual-device records. Keep them in
         # the common telemetry time series with stable metadata dimensions.
         for key, device_type, fields in (
@@ -1026,6 +1067,11 @@ def on_message(client, userdata, msg):
         elif topic == "farm/status":
             if payload.get("command_id"):
                 readback_matched = _record_matching_actuator_ack(payload, source="device_readback")
+                try:
+                    from service.w7_soil_agent import record_valve_lock_ack
+                    record_valve_lock_ack(payload, source="device_readback")
+                except Exception as exc:
+                    logger.warning("W7 valve readback persistence failed (%s)", type(exc).__name__)
                 if readback_matched:
                     # The virtual PLC publishes its read-back on farm/status;
                     # persist that exact read-back into the ledger before the
@@ -1166,6 +1212,11 @@ def on_message(client, userdata, msg):
         elif topic == "farm/command/ack":
             from service.operational_evidence import record_action_event
             ack_matched = _record_matching_actuator_ack(payload, source="ack")
+            try:
+                from service.w7_soil_agent import record_valve_lock_ack
+                record_valve_lock_ack(payload, source="ack")
+            except Exception as exc:
+                logger.warning("W7 valve ACK persistence failed (%s)", type(exc).__name__)
             action_payload = payload
             if ack_matched:
                 pending = state.get("actuator_pending_by_command") or {}
@@ -1479,22 +1530,40 @@ def start_timeout_checker():
 
 def start_mqtt():
     global mqtt_client
-    client = mqtt.Client()
+    # Keep the broker session across app restarts so QoS 1 telemetry published
+    # while this process is down is delivered when it reconnects.
+    client = mqtt.Client(client_id="smiot-mongo-ingest-v1", clean_session=False)
     mqtt_client = client
     client.on_message = on_message
+    def on_connect(connected_client, userdata, flags, rc):
+        if rc != 0:
+            logger.error("MQTT reconnect failed: rc=%s", rc)
+            return
+        for topic in (
+            "farm/data", "farm/sensor", "farm/ai", "farm/status",
+            "farm/demo/status", "farm/demo/evidence",
+            "farm/demo/device_profile/ack", "farm/traceability/event",
+            "farm/command/event", "farm/command/ack",
+        ):
+            connected_client.subscribe(topic, qos=1)
+        logger.info("MQTT durable ingest session connected; session_present=%s",
+                    flags.get("session present", False))
+        # Let the queued QoS 1 messages drain, then record what actually reached
+        # MongoDB. The audit never invents readings for a missing sequence.
+        def audit_after_reconnect():
+            time.sleep(30)
+            try:
+                from agent.telemetry_reconcile import audit_recent
+                reports = audit_recent()
+                logger.info("MQTT replay audit: groups=%s missing=%s", len(reports),
+                            sum(row["missing_count"] for row in reports))
+            except Exception as exc:
+                logger.warning("MQTT replay audit unavailable: %s", type(exc).__name__)
+        threading.Thread(target=audit_after_reconnect, daemon=True).start()
+    client.on_connect = on_connect
     
     try:
         client.connect(MQTT_BROKER, MQTT_PORT, 60)
-        client.subscribe("farm/data")
-        client.subscribe("farm/sensor")
-        client.subscribe("farm/ai")
-        client.subscribe("farm/status")
-        client.subscribe("farm/demo/status", qos=1)
-        client.subscribe("farm/demo/evidence", qos=1)
-        client.subscribe("farm/demo/device_profile/ack", qos=1)
-        client.subscribe("farm/traceability/event")
-        client.subscribe("farm/command/event")
-        client.subscribe("farm/command/ack")
         client.loop_start()
         print("Đã khởi động MQTT Client thành công!")
         
