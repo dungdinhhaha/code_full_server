@@ -2215,10 +2215,10 @@ def _w7_response(inc: dict[str, Any], refresh=None) -> None:
         ai = diagnosis.get("ai") or report.get("ai") or {}
         if ai.get("status") == "complete":
             facts([
-                ("Giả thuyết của AI", ai.get("hypothesis")),
-                ("Ảnh hưởng dự kiến", ai.get("impact")),
-                ("Bước tiếp theo", ai.get("recommendation")),
-                ("Bằng chứng cần bổ sung", ai.get("missing_evidence")),
+                ("Giả thuyết của AI", _clip(ai.get("hypothesis"), 70)),
+                ("Ảnh hưởng dự kiến", _clip(ai.get("impact"), 70)),
+                ("Bước tiếp theo", _clip(ai.get("recommendation"), 70)),
+                ("Bằng chứng cần bổ sung", _clip(ai.get("missing_evidence"), 70)),
             ])
         elif ai.get("status"):
             ui.label("Chưa có giải thích từ AI. Bên trên là kết quả kiểm tra của backend.").classes("sm-note")
