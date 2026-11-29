@@ -1682,6 +1682,8 @@ def incident_detail_page(incident_id: str):
         with ui.element("div").classes("content-area inc-wrap"):
             ui.link("← Tất cả sự cố", "/incident").classes("sm-link").style("margin-bottom:10px;display:inline-block")
             holder = ui.element("div").classes("sm-stack")
+            agent_holder = ui.element("div").classes("sm-stack")
+            agent_drawn: dict[str, bool] = {"value": False}
             last_sig: dict[str, Any] = {"value": None}
 
             async def load(force: bool = False):
@@ -1726,7 +1728,9 @@ def incident_detail_page(incident_id: str):
                 holder.clear()
                 with holder:
                     _render(tl, dd, refresh=lambda: load(True))
-                    if inc.get("kind") in {"service_down", "soil_humidity_spike"}:
+                if not agent_drawn["value"] and inc.get("kind") in {"service_down", "soil_humidity_spike"}:
+                    agent_drawn["value"] = True
+                    with agent_holder:
                         try:
                             from agent.web_live import render_incident_agent
                             render_incident_agent(inc)
@@ -2220,12 +2224,18 @@ def _w7_response(inc: dict[str, Any], refresh=None) -> None:
             ui.label("Cần kiểm thêm: " + ", ".join(missing_labels.get(key, key) for key in missing)).classes("sm-note")
         ai = diagnosis.get("ai") or report.get("ai") or {}
         if ai.get("status") == "complete":
-            facts([
-                ("Giả thuyết của AI", _clip(ai.get("hypothesis"), 70)),
-                ("Ảnh hưởng dự kiến", _clip(ai.get("impact"), 70)),
-                ("Bước tiếp theo", _clip(ai.get("recommendation"), 70)),
-                ("Bằng chứng cần bổ sung", _clip(ai.get("missing_evidence"), 70)),
-            ])
+            ui.separator()
+            ui.label("Chẩn đoán nguyên nhân").classes("sm-h2")
+            for head, text in [
+                ("Giả thuyết", ai.get("hypothesis")),
+                ("Ảnh hưởng", ai.get("impact")),
+                ("Bước tiếp theo", ai.get("recommendation")),
+                ("Cần bổ sung", ai.get("missing_evidence")),
+            ]:
+                if text:
+                    with ui.element("div").style("margin-top:6px"):
+                        ui.label(head).classes("sm-fact-k")
+                        ui.label(_clip(text, 110)).classes("sm-note").tooltip(str(text))
         elif ai.get("status"):
             ui.label("Chưa có giải thích từ AI. Bên trên là kết quả kiểm tra của backend.").classes("sm-note")
         profile_status = (inc.get("w7_profile_recovery") or {}).get("status")
