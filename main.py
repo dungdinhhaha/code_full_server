@@ -70,7 +70,7 @@ app.add_middleware(AccessLogMiddleware)
 import sys
 import threading
 import traceback
-from datetime import datetime, timezone
+from datetime import datetime, timedelta, timezone
 from typing import Any
 from uuid import uuid4
 from fastapi.responses import JSONResponse
@@ -1075,6 +1075,54 @@ async def receive_datadog_notification(request: Request):
                 farm_key = farm_key or incident_farm
             else:
                 linked_incident = None
+
+    # A W7 monitor carries farm/node, not the simulator's run ID. The app has
+    # already created that incident from the simulator ACK. Link only when one
+    # recent, active S2 incident and its exact run agree on the same scope.
+    if (not requested_incident_id and payload["monitor_id"] == "343594187"
+            and payload["scenario_code"] == "S2" and payload["synthetic"] is True
+            and farm_key and payload["node_id"] in {"1", "2"}):
+        try:
+            node_id = int(payload["node_id"])
+            matches = list(collection("operational_incidents").find(
+                {"kind": "soil_humidity_spike", "scenario_code": "S2",
+                 "farm_key": farm_key, "node_id": node_id, "synthetic": True,
+                 "status": {"$in": ["open", "holding", "recovering"]},
+                 "opened_at": {"$gte": datetime.now(timezone.utc) - timedelta(minutes=15)}},
+                {"_id": 1, "farm_key": 1, "scenario_run_id": 1},
+            ).limit(2))
+            if len(matches) == 1 and matches[0].get("scenario_run_id"):
+                run = collection("scenario_runs").find_one(
+                    {"_id": matches[0]["scenario_run_id"], "farm_key": farm_key,
+                     "node_id": node_id, "scenario_code": "S2", "synthetic": True},
+                    {"_id": 1})
+                if run:
+                    linked_incident = matches[0]
+                    correlation_status = "verified"
+                    payload["incident_id"] = str(linked_incident["_id"])
+                    payload["scenario_run_id"] = str(run["_id"])
+                    # First verified Datadog correlation is the detection moment
+                    # shown on the incident page; only the first write counts.
+                    try:
+                        collection("operational_incidents").update_one(
+                            {"_id": linked_incident["_id"], "detected_at": None},
+                            {"$set": {"detected_at": datetime.now(timezone.utc)}})
+                    except Exception as exc:
+                        system_logger.warning(
+                            "w7_detected_at_write_failed incident=%s error=%s",
+                            linked_incident["_id"], type(exc).__name__)
+                    # Datadog's own Monitor+Workflow detected this and called us here;
+                    # drive the same evaluation it would otherwise only get from the
+                    # MQTT-ingest trigger, so the Datadog path can itself lead to action.
+                    try:
+                        from service.w7_soil_agent import evaluate_incident_from_mongo
+                        evaluate_incident_from_mongo(str(linked_incident["_id"]))
+                    except Exception as exc:
+                        system_logger.warning(
+                            "w7_datadog_triggered_evaluation_failed incident=%s error=%s",
+                            linked_incident["_id"], type(exc).__name__)
+        except Exception as exc:
+            system_logger.warning("w7_notification_correlation_failed error=%s", type(exc).__name__)
 
     now = datetime.now(timezone.utc)
     # Event IDs are caller supplied; hash them so arbitrary characters never

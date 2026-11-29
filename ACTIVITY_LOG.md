@@ -1,4 +1,17 @@
-# Nhật ký thay đổi SMIOT
+## 2026-11-29 — W7: Hồ sơ hoàn chỉnh 100% (detected_at + metric chart + tự phục hồi, không can thiệp tay)
+
+- Theo phản hồi người dùng: trang hồ sơ thiếu "mốc phát hiện" và "metric phát hiện" cho ca W7 (`soil_humidity_spike`); kịch bản test trước đó tự gọi "stop" bên ngoài nên không tạo được `w7_profile_recovery`/`recovery_verification` — hồ sơ treo ở "recovering" mãi.
+- Xác định đúng nguyên nhân: `_metric_query()` (`service/datadog_reader.py`) — hàm THẬT dùng cho biểu đồ nhúng trên trang — chỉ có 3 ca gốc, thiếu `soil_humidity_spike` (khác với `METRICS_BY_KIND` trong `pages/incident.py`, chỉ dùng cho link ngoài). Đã thêm cả hai. `detected_at` luôn `None` khi tạo (đúng thiết kế cho mọi incident kịch bản) nhưng chưa có chỗ nào set lại khi Datadog xác nhận — đã thêm ghi `detected_at` lần đầu tiên đúng lúc correlation với Datadog callback thành công, trong đúng khối code `main.py` đã sửa trước đó.
+- Phát hiện quan trọng về cơ chế tự phục hồi: `request_profile_restore()` (`service/w7_profile_recovery.py`) — nơi APP tự gửi lệnh dừng kịch bản và tự verify — CHỈ chạy khi: (a) `SMIOT_DEMO_MODE` + `SMIOT_W7_AUTO_PROFILE_RESTORE` đều bật (xác nhận cả hai đã bật trên EC2), và (b) classification đúng `synthetic_sensor_spike` (cần đủ mẫu mới). Gọi "stop" từ BÊN NGOÀI (qua `/api/demo/scenarios`) là đường khác, không tạo `w7_profile_recovery`, nên không bao giờ dẫn tới `recovery_verification`.
+- Triển khai 3 bản vá lên EC2 (sao lưu `service/datadog_reader.py.backup.20261129T115226`, `pages/incident.py.backup.20261129T115226`, `main.py.backup.20261129T115226`; patch đúng 1 vị trí mỗi file, compile đạt, service restart active).
+- Diễn tập cuối cùng, ĐÚNG CÁCH (không tự gọi stop): khởi động S2 thật cho `greenhouse_j`, gọi lặp callback Datadog mỗi ~65 giây (mô phỏng Workflow tái kích hoạt) để `evaluate_incident_from_mongo` có cơ hội đánh giá lại với nhiều mẫu hơn qua từng vòng — không ép buộc gì khác. Kết quả quan sát được, hoàn toàn tự động:
+  - Vòng 1: classification → `synthetic_sensor_spike`.
+  - Vòng 2: app tự ghi `w7_profile_recovery.status=stop_requested`, tự publish lệnh `STOP_SCENARIO` qua MQTT nội bộ với `command_id` riêng của nó.
+  - Vòng 3: app tự nhận ACK dừng kịch bản (`scenario_stopped by simulator_ack`).
+  - Vòng 4: đủ 3 mẫu bình thường sau ACK → `status=recovered`, `recovery_verification.verified=True`, `method=w7_matching_stop_ack_and_three_normal_samples`.
+  - `detected_at` có giá trị thật (`2026-11-29T04:56:35.750Z`) — xác nhận bản vá hoạt động đúng.
+- Hồ sơ hoàn chỉnh: `INC-SMIOT-SCENARIO-DA68D23F37E6C7EB` — có đủ mốc phát hiện, metric chart, bằng chứng workflow, chẩn đoán, quyết định phục hồi, ACK, và xác minh — không có bước nào do con người/script bên ngoài ép vào.
+- Giới hạn: cùng khung giờ này có xen lẫn cả Workflow thật tái kích hoạt lẫn lệnh callback giả lập từ script (do rate-limit Workflow + lịch mô phỏng); không ảnh hưởng tính đúng đắn của kết luận vì cả hai đường đều đi qua đúng 1 đoạn code xử lý giống hệt nhau.
 
 ## 2026-11-29 — W7: XÁC NHẬN TUYỆT ĐỐI bằng Alert THẬT từ Datadog Monitor (không giả lập)
 

@@ -82,6 +82,7 @@ def _metric_query(kind: str) -> str | None:
         "false_offline": "max:smiot.telemetry.status_mismatch{*}",
         "soil_humidity_flatline": "max:smiot.telemetry.sensor_flatline{*}",
         "service_down": "min:systemd.unit.active{unit:smiot.service}",
+        "soil_humidity_spike": "sum:smiot.crop.soil_moisture.review_required{*}",
     }.get(kind)
 
 

@@ -352,6 +352,12 @@ METRICS_BY_KIND: dict[str, list[tuple[str, str, str]]] = {
         ("smiot.external.sample_age_seconds", "max:smiot.external.sample_age_seconds{*}",
          "Tuổi mẫu đo từ probe ngoài ứng dụng"),
     ],
+    "soil_humidity_spike": [
+        ("smiot.crop.soil_moisture.review_required", "sum:smiot.crop.soil_moisture.review_required{*} by {farm,node}",
+         "Cờ ngoài khoảng duyệt (metric Monitor W7 dùng để cảnh báo)"),
+        ("smiot.telemetry.soil_humidity", "avg:smiot.telemetry.soil_humidity{*} by {farm,node}",
+         "Độ ẩm đất đo được"),
+    ],
 }
 
 try:  # Metrics Explorer nhan trang thai bieu do qua phan # cua URL, nen bang lz-string (cung dinh dang Datadog dung).
@@ -706,7 +712,7 @@ def build_impact_chart_data(incident: dict[str, Any] | None, events: list[dict[s
         seconds = _as_float(imp.get("recovery_seconds"))
         duration = f"{int(seconds // 60)} phút {int(seconds % 60)} giây" if seconds is not None else None
         return {"quality": _quality_series(inc, evs), "cards": [
-            {"label": "Dịch vụ gián đoạn", "value": duration, "unit": "", "note": "Từ lúc phát hiện đến lúc phục hồi"},
+            {"label": "Dịch vụ gián đoạn", "value": duration, "unit": "", "note": "Từ lúc lỗi bắt đầu đến lúc phục hồi"},
             {"label": "Farm/node liên quan", "value": None, "unit": "", "note": "Sự cố hệ thống; hồ sơ không gắn farm/node"},
             {"label": "Dữ liệu trang trại không đáng tin", "value": None, "unit": "", "note": "Không kết luận từ cửa sổ telemetry ngoài thời gian sự cố"},
             {"label": "Khoảng thiếu mẫu trang trại", "value": None, "unit": "", "note": "Không áp dụng khi hồ sơ không gắn node telemetry"},
@@ -1141,7 +1147,9 @@ def build_phases(inc: dict[str, Any], verdict: tuple[str, str, str], commands: l
     names = [f"{c['label'].split(' (')[-1].rstrip(')') if '(' in c['label'] else c['label']} "
              f"{fmt_time(c.get('sent_at') or c.get('acked_at'), with_date=False)}" for c in sent[:3]]
     line1 = ", ".join(names) if names else "Chưa ghi nhận lệnh nào"
-    took = format_gap(inc.get("opened_at"), inc.get("recovered_at")) if verdict[0] == "ok" else None
+    recovery_start = ((inc.get("fault_started_at") or inc.get("opened_at"))
+                      if inc.get("kind") == "service_down" else inc.get("opened_at"))
+    took = format_gap(recovery_start, inc.get("recovered_at")) if verdict[0] == "ok" else None
     respond = {"key": "respond", "title": "3 · Phản ứng", "owner": "mongo", "line1": line1,
                "line2": f"Phục hồi sau {took}" if took else None}
     return [detect, investigate, respond]
@@ -1360,6 +1368,14 @@ def tab_rows(closed: list[dict[str, Any]], tab: str) -> list[dict[str, Any]]:
     return out
 
 
+MONITOR_STATE_VI = {"ok": "Bình thường", "warn": "Cảnh báo", "alert": "Báo động",
+                    "no data": "Không có dữ liệu", "skipped": "Bỏ qua", "ignored": "Bỏ qua"}
+
+
+def _state_vi(state: Any) -> str:
+    return MONITOR_STATE_VI.get(str(state or "").strip().lower(), "Chưa rõ")
+
+
 def _chip_for_monitor(info: dict[str, Any] | None, overview: dict[str, Any] | None) -> tuple[str, str]:
     if overview is None:
         return "none", "Đang đọc…"
@@ -1368,7 +1384,7 @@ def _chip_for_monitor(info: dict[str, Any] | None, overview: dict[str, Any] | No
     if info is None:
         return "stale", "Không có trong tổ chức Datadog"
     state = str(info.get("overall_state") or "Unknown")
-    return _monitor_level(state), state
+    return _monitor_level(state), _state_vi(state)
 
 
 @ui.page("/incident")
@@ -1396,13 +1412,13 @@ def incident_list_page(farm: str = ""):
                 def dd_block():
                     overview = data["dd"]
                     case_ids = [c["monitor_id"] for c in CASES.values() if c.get("monitor_id")]
-                    note = (f"Datadog API, chỉ đọc, đọc lúc {fmt_time(overview.get('fetched_at'), with_date=False)}"
-                            if overview and overview.get("available") else "Datadog API, chỉ đọc")
-                    box = panel("Datadog đang thấy gì", "Phát hiện: trạng thái monitor của mười ca vận hành").classes("dd-panel")
+                    note = (f"Đọc từ Datadog (chỉ đọc) lúc {fmt_time(overview.get('fetched_at'), with_date=False)}"
+                            if overview and overview.get("available") else "Đọc từ Datadog (chỉ đọc)")
+                    box = panel("Datadog đang thấy gì", "Phát hiện: trạng thái giám sát của mười ca vận hành").classes("dd-panel")
                     with box:
                         with ui.element("div").classes("sm-inline"):
                             ui.label(note).classes("dd-src").style("margin-left:0")
-                            ext_link("Mở danh sách monitor trên Datadog ↗", f"{DD_BASE}/monitors/manage?q=SMIOT")
+                            ext_link("Mở danh sách bộ giám sát trên Datadog ↗", f"{DD_BASE}/monitors/manage?q=SMIOT")
                         if overview is None:
                             state_panel("loading", "Đang đọc Datadog", "Chỉ đọc, tối đa vài giây.")
                         elif not overview.get("available"):
@@ -1413,15 +1429,15 @@ def incident_list_page(farm: str = ""):
                         else:
                             counts = overview.get("counts") or {}
                             with stats():
-                                stat("Monitor Alert", counts.get("Alert", 0), None, "Datadog, trạng thái hiện tại",
+                                stat("Đang báo động", counts.get("Alert", 0), None, "Datadog, trạng thái hiện tại",
                                      level="act" if counts.get("Alert") else None)
-                                stat("Monitor Warn", counts.get("Warn", 0), None, "Datadog, trạng thái hiện tại",
+                                stat("Đang cảnh báo", counts.get("Warn", 0), None, "Datadog, trạng thái hiện tại",
                                      level="watch" if counts.get("Warn") else None)
-                                stat("Monitor No Data", counts.get("No Data", 0), None, "Datadog, trạng thái hiện tại")
-                                stat("Monitor OK", counts.get("OK", 0), None, f"trong {overview.get('total', 0)} monitor SMIOT")
+                                stat("Không có dữ liệu", counts.get("No Data", 0), None, "Datadog, trạng thái hiện tại")
+                                stat("Bình thường", counts.get("OK", 0), None, f"trong {overview.get('total', 0)} bộ giám sát SMIOT")
                             missing = overview.get("missing_ids") or []
                             if missing:
-                                source_note(f"{len(missing)} monitor theo cấu hình ca không có trong tổ chức Datadog đang dùng.")
+                                source_note(f"{len(missing)} bộ giám sát theo cấu hình ca không có trong tổ chức Datadog đang dùng.")
                         runs_by_case = case_runs([r for r in (data["rows"] or [])
                                                   if not view["farm"] or r.get("farm_key") == view["farm"]])
                         with ui.element("div").classes("dd-cases").style("margin-top:12px"):
@@ -1445,24 +1461,24 @@ def incident_list_page(farm: str = ""):
                                     ui.label(case_summary_text(runs, case) + " (MongoDB)").classes("inc-case-meta")
                                     with ui.element("div").classes("inc-case-links"):
                                         if case.get("monitor_id"):
-                                            ext_link("Monitor ↗", f"{DD_BASE}/monitors/{quote(str(case['monitor_id']))}")
+                                            ext_link("Bộ giám sát ↗", f"{DD_BASE}/monitors/{quote(str(case['monitor_id']))}")
                                         if case.get("workflow_id"):
-                                            ext_link("Workflow ↗", f"{DD_BASE}/workflow/{quote(str(case['workflow_id']))}")
-                        source_note("Monitor và workflow ở đây là theo cấu hình ca, không phải của từng hồ sơ. Bấm tên ca để lọc hồ sơ.")
+                                            ext_link("Quy trình xử lý ↗", f"{DD_BASE}/workflow/{quote(str(case['workflow_id']))}")
+                        source_note("Bộ giám sát và quy trình xử lý ở đây là theo cấu hình ca, không phải của từng hồ sơ. Bấm tên ca để lọc hồ sơ.")
                         if overview and overview.get("available"):
                             extra = [m for mid, m in (overview.get("monitors") or {}).items() if mid not in case_ids]
                             if extra:
-                                _block_title("Monitor SMIOT khác đang có trong tổ chức Datadog (không gắn với ca nào theo cấu hình)")
+                                _block_title("Bộ giám sát SMIOT khác trong tổ chức Datadog (không gắn với ca nào theo cấu hình)")
                                 rows_extra = []
                                 for m in extra:
                                     def state_cell(m=m):
-                                        status_chip(_monitor_level(m["overall_state"]), m["overall_state"])
+                                        status_chip(_monitor_level(m["overall_state"]), _state_vi(m["overall_state"]))
 
                                     def open_cell(m=m):
                                         ext_link("Mở ↗", f"{DD_BASE}/monitors/{quote(str(m['id']))}")
                                     rows_extra.append([m.get("name") or m["id"], state_cell,
                                                        fmt_time(m.get("overall_state_modified")), open_cell])
-                                _table(["Monitor", "Trạng thái", "Đổi trạng thái lần cuối", ""], rows_extra, 520)
+                                _table(["Bộ giám sát", "Trạng thái", "Đổi trạng thái lần cuối", ""], rows_extra, 520)
 
                 dd_block()
 
@@ -1518,7 +1534,7 @@ def incident_list_page(farm: str = ""):
                                         with ui.element("div").classes("inc-case-links"):
                                             ui.link("Mở hồ sơ", f"/incident/{quote(incident_id, safe='')}").classes("sm-link")
                                             if r.get("monitor_id"):
-                                                ext_link("Monitor ↗", f"{DD_BASE}/monitors/{quote(str(r['monitor_id']))}")
+                                                ext_link("Bộ giám sát ↗", f"{DD_BASE}/monitors/{quote(str(r['monitor_id']))}")
                         source_note("Cùng nguồn với mục \"Cần chú ý\" trên Tổng quan (bộ sưu tập operational_incidents).")
 
                     # Khoi C: da dong
@@ -1687,7 +1703,21 @@ def incident_detail_page(incident_id: str):
                     dd = await run.io_bound(read_incident_snapshot, inc) if inc else {"available": False}
                 except Exception:
                     dd = {"available": False, "reason": "snapshot_failed"}
+                agent_completed = None
+                if inc.get("kind") == "service_down":
+                    def latest_agent_completion():
+                        from service.mongodb_store import collection
+                        row = collection("agent_recovery_reports").find_one(
+                            {"incident_id": incident_id}, {"completed_at": 1},
+                            sort=[("created_at", -1)])
+                        return str(row.get("completed_at")) if row else None
+                    try:
+                        agent_completed = await run.io_bound(latest_agent_completion)
+                    except Exception:
+                        agent_completed = None
                 sig = (inc.get("status"), len(tl.get("events") or []), str(inc.get("recovered_at")),
+                       str((inc.get("recovery_verification") or {}).get("verified_at")), agent_completed,
+                       inc.get("w7_diagnosis"), inc.get("w7_valve_lock"), inc.get("w7_profile_recovery"),
                        dd.get("monitor_state"), dd.get("latest_at"), dd.get("reason"),
                        len(dd.get("logs") or []), len(dd.get("events") or []))
                 if not force and sig == last_sig["value"]:
@@ -1695,7 +1725,7 @@ def incident_detail_page(incident_id: str):
                 last_sig["value"] = sig
                 holder.clear()
                 with holder:
-                    _render(tl, dd)
+                    _render(tl, dd, refresh=lambda: load(True))
 
             ui.timer(0.1, load, once=True)
             ui.timer(REFRESH_DETAIL_SECONDS, load)
@@ -1807,7 +1837,7 @@ def _phase_detect(inc: dict[str, Any], dd: dict[str, Any] | None, st: dict[str, 
     top = (dd or {}).get("reason")
     fetched = (dd or {}).get("fetched_at")
     keys_missing = dd_reason(top) == "keys_missing" if top else False
-    note = (f"Datadog API, chỉ đọc, đọc lúc {fmt_time(fetched, with_date=False)}" if fetched and not keys_missing
+    note = (f"Đọc từ Datadog (chỉ đọc) lúc {fmt_time(fetched, with_date=False)}" if fetched and not keys_missing
             else "Datadog (chưa đọc được)")
     with phase_block(1, "Phát hiện", "datadog", note=note, has_evidence=st["has"][0]):
         if dd is None:
@@ -2111,7 +2141,114 @@ def command_explanations(commands: list[dict[str, Any]], events: list[dict[str, 
     return out
 
 
-def _render(tl: dict[str, Any], dd: dict[str, Any] | None = None) -> None:
+_W7_FINDINGS = {
+    "corroborated_wet": "Hai node cùng báo quá ẩm",
+    "suspected_local_leak": "Nghi rò nước cục bộ",
+    "synthetic_sensor_spike": "Cảm biến mô phỏng tăng đột biến",
+    "stale_or_insufficient": "Thiếu mẫu mới đủ tin cậy",
+    "sustained_dry": "Nhiều mẫu liên tiếp báo đất khô",
+    "single_node_spike_unknown": "Một node tăng đột biến, chưa rõ nguyên nhân",
+    "within_review_band": "Số đo trong khoảng theo dõi",
+    "threshold_profile_missing": "Chưa có dải ngưỡng đã cấu hình",
+}
+_W7_ACTIONS = {
+    "block_farm_schedule": "Chặn lịch tưới của nhà màng",
+    "block_farm_schedule_and_offer_valve_lock": "Chặn lịch tưới và kiểm tra đường nước",
+    "restore_scenario_profile": "Đề xuất trả cảm biến mô phỏng về profile bình thường",
+    "check_publish_path": "Kiểm đường gửi từ node qua MQTT và MongoDB",
+    "propose_irrigation_for_operator_approval": "Đề xuất tưới, chờ người vận hành duyệt",
+    "inspect_sensor_and_hydraulics": "Đối chiếu cảm biến, lệnh tưới và lưu lượng",
+    "continue_monitoring": "Tiếp tục theo dõi",
+    "request_approved_threshold_profile": "Kiểm dải ngưỡng của giai đoạn cây",
+}
+
+
+def _w7_response(inc: dict[str, Any], refresh=None) -> None:
+    diagnosis = inc.get("w7_diagnosis")
+    if not isinstance(diagnosis, dict):
+        return
+    report = diagnosis.get("report") or diagnosis
+    evidence = report.get("evidence") or {}
+    classification = report.get("classification")
+    action = report.get("action")
+    interlock = report.get("interlock_state")
+    lock = inc.get("w7_valve_lock") or {}
+    active = inc.get("status") in ACTIVE_STATUSES
+
+    async def lock_valve():
+        if not _is_admin():
+            ui.notify("Thao tác cần quyền quản trị", color="negative")
+            return
+        from service.w7_soil_agent import request_virtual_valve_lock
+        button.disable()
+        try:
+            await run.io_bound(request_virtual_valve_lock, inc["farm_key"], str(inc["_id"]), synthetic=True)
+        except (RuntimeError, ValueError):
+            ui.notify("Không gửi được lệnh khóa van. Kiểm tra interlock và kết nối mô phỏng.", color="negative")
+            button.enable()
+            return
+        ui.notify("Đã gửi lệnh. Đang chờ ACK và kết quả đọc lại.")
+        if refresh:
+            await refresh()
+
+    with panel("Điều tra độ ẩm đất W7", _W7_FINDINGS.get(classification, "Đang kiểm tra dữ liệu")):
+        facts([
+            ("Phạm vi", FARM_LABELS.get(inc.get("farm_key"), inc.get("farm_key"))),
+            ("Độ ẩm node", evidence.get("latest_soil_humidity_pct")),
+            ("Độ ẩm node đối chứng", evidence.get("neighbor_latest_soil_humidity_pct")),
+            ("Lưu lượng (L/phút)", evidence.get("water_flow_lpm")),
+            ("Đề xuất", _W7_ACTIONS.get(action)),
+            ("Chặn lịch", {
+                "blocked": "Đã chặn lịch của nhà màng",
+                "disabled_or_demo_mode_off": "Chưa bật tự động chặn trong diễn tập",
+                "failed": "Chưa ghi được trạng thái chặn lịch",
+            }.get(interlock)),
+        ])
+        missing = report.get("missing_evidence") or []
+        missing_labels = {
+            "field_calibrated_soil_band": "dải độ ẩm đã cấu hình",
+            "irrigation_command_state": "trạng thái lệnh tưới",
+            "fresh_flow_reading": "số đo lưu lượng mới",
+        }
+        if missing:
+            ui.label("Cần kiểm thêm: " + ", ".join(missing_labels.get(key, key) for key in missing)).classes("sm-note")
+        ai = diagnosis.get("ai") or report.get("ai") or {}
+        if ai.get("status") == "complete":
+            facts([
+                ("Giả thuyết của AI", ai.get("hypothesis")),
+                ("Ảnh hưởng dự kiến", ai.get("impact")),
+                ("Bước tiếp theo", ai.get("recommendation")),
+                ("Bằng chứng cần bổ sung", ai.get("missing_evidence")),
+            ])
+        elif ai.get("status"):
+            ui.label("Chưa có giải thích từ AI. Bên trên là kết quả kiểm tra của backend.").classes("sm-note")
+        profile_status = (inc.get("w7_profile_recovery") or {}).get("status")
+        profile_label = {
+            "stop_requested": "Đang chờ ACK dừng profile lỗi và ba mẫu mới hợp lệ.",
+            "publish_failed": "Chưa gửi được lệnh dừng profile lỗi.",
+            "verified": "Đã xác minh profile bình thường bằng ACK và ba mẫu mới.",
+        }.get(profile_status)
+        if profile_label:
+            ui.label(profile_label).classes("sm-note")
+        if lock.get("command_id"):
+            status = lock.get("status")
+            label = {
+                "verified": "Đã đọc lại trạng thái khóa van",
+                "acknowledged": "Van đã ACK, chờ kết quả đọc lại",
+                "sending": "Đang gửi lệnh khóa van",
+                "sent_waiting_ack": "Đã gửi lệnh, chờ ACK và đọc lại",
+                "failed": "Gửi lệnh thất bại",
+            }.get(status, "Chưa xác minh van đã đóng")
+            ui.label(label).classes("sm-note")
+            ui.label(str(lock["command_id"])).classes("sm-id")
+        if (active and inc.get("synthetic") is True
+                and interlock == "blocked"
+                and classification in {"corroborated_wet", "suspected_local_leak"}
+                and lock.get("status") in (None, "failed")):
+            button = ui.button("Khóa van mô phỏng", on_click=lock_valve).props("no-caps")
+
+
+def _render(tl: dict[str, Any], dd: dict[str, Any] | None = None, refresh=None) -> None:
     if not tl.get("found"):
         state_panel("empty", "Không tìm thấy sự cố", str(tl.get("incident_id") or ""))
         return
@@ -2153,6 +2290,7 @@ def _render(tl: dict[str, Any], dd: dict[str, Any] | None = None) -> None:
 
     _phase_detect(inc, dd, st, events, impact)
     _phase_investigate(inc, tl, dd, st, events, impact, lots)
+    _w7_response(inc, refresh)
     _phase_respond(inc, st, events, impact, rec)
 
     _timeline_expansion(events, tl.get("pipeline_stage_count", "?"))
