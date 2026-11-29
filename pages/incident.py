@@ -1726,6 +1726,12 @@ def incident_detail_page(incident_id: str):
                 holder.clear()
                 with holder:
                     _render(tl, dd, refresh=lambda: load(True))
+                    if inc.get("kind") in {"service_down", "soil_humidity_spike"}:
+                        try:
+                            from agent.web_live import render_incident_agent
+                            render_incident_agent(inc)
+                        except Exception:
+                            pass
 
             ui.timer(0.1, load, once=True)
             ui.timer(REFRESH_DETAIL_SECONDS, load)
