@@ -1683,7 +1683,6 @@ def incident_detail_page(incident_id: str):
             ui.link("← Tất cả sự cố", "/incident").classes("sm-link").style("margin-bottom:10px;display:inline-block")
             holder = ui.element("div").classes("sm-stack")
             agent_holder = ui.element("div").classes("sm-stack")
-            agent_drawn: dict[str, bool] = {"value": False}
             last_sig: dict[str, Any] = {"value": None}
 
             async def load(force: bool = False):
@@ -1728,17 +1727,27 @@ def incident_detail_page(incident_id: str):
                 holder.clear()
                 with holder:
                     _render(tl, dd, refresh=lambda: load(True))
-                if not agent_drawn["value"] and inc.get("kind") in {"service_down", "soil_humidity_spike"}:
-                    agent_drawn["value"] = True
-                    with agent_holder:
-                        try:
-                            from agent.web_live import render_incident_agent
-                            render_incident_agent(inc)
-                        except Exception:
-                            pass
+
+            async def load_agent_once():
+                """Separate, single-shot load: never re-entered by the recurring
+                refresh timer below, so it can never render the agent panel twice."""
+                try:
+                    tl = await run.io_bound(build_incident_timeline, incident_id)
+                except Exception:
+                    return
+                inc = tl.get("incident") or {}
+                if inc.get("kind") not in {"service_down", "soil_humidity_spike"}:
+                    return
+                with agent_holder:
+                    try:
+                        from agent.web_live import render_incident_agent
+                        render_incident_agent(inc)
+                    except Exception:
+                        pass
 
             ui.timer(0.1, load, once=True)
             ui.timer(REFRESH_DETAIL_SECONDS, load)
+            ui.timer(0.1, load_agent_once, once=True)
 
 
 def _datadog_links(inc: dict[str, Any]) -> list[tuple[str, str, str]]:
