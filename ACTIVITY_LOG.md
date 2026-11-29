@@ -1,5 +1,20 @@
 # Nhật ký thay đổi SMIOT
 
+## 2026-11-29 — W7: XÁC NHẬN TUYỆT ĐỐI bằng Alert THẬT từ Datadog Monitor (không giả lập)
+
+- Mục tiêu: loại bỏ hoàn toàn nghi ngờ "có phải chỉ là giả lập callback không" — diễn tập để Monitor 343594187 **tự sinh Alert thật** trên Datadog (không gọi tay vào endpoint), xem Workflow W7 tự chạy và app tự xử lý.
+- Phát hiện quan trọng trước khi diễn tập: `greenhouse_a` (farm dùng ở các lần thử trước) **không có `crop_cycles` active** → metric `smiot.crop.soil_moisture.review_required` (điều kiện query của Monitor 343594187: `sum(last_2m):sum:...review_required{*} by {farm,node} > 0`) không bao giờ emit > 0 → Monitor không thể tự Alert ở farm này. Đã kiểm `farm:greenhouse_j` có `crop_cycles` doc active (`drill-cycle-greenhouse-j-v1`, stage `fruiting`, từ 13/11) → chọn farm này để diễn tập.
+- Dọn state trước khi chạy: đóng (`status=recovered`) các incident S2 "mồ côi" còn mở từ phiên trước (quan trọng — nếu còn >1 incident khớp điều kiện tương quan trong `main.py`, correlation sẽ fail âm thầm, không báo lỗi gì).
+- Khởi động S2 (`soil_spike`) thật cho `greenhouse_j` node 1 qua đúng API `/api/demo/scenarios` — **không** can thiệp Datadog/Terraform, không gọi tay vào endpoint notification. Theo dõi:
+  - T+60s: metric `smiot.crop.soil_moisture.review_required{farm:greenhouse_j}` chuyển từ `0.0` → `1.0` (app tự emit theo telemetry synthetic thật).
+  - T+120s: Monitor 343594187 `overall_state` chuyển `OK` → **`Alert`** (Datadog tự đánh giá, không ai bấm gì).
+  - Cùng lúc: incident `INC-SMIOT-SCENARIO-F851FEDB8F7EC349` có `w7_diagnosis.report` được ghi tại `2026-11-29T04:37:55.066Z`, với `evidence.workflow_execution_ids: ["3d130f3f-ff53-4b5b-bf65-e037dbc8896f"]`.
+- **Cross-check xác nhận chéo với Datadog API** (gọi `GET /api/v2/workflows/{id}/instances/{instance_id}`): workflow instance `3d130f3f-ff53-4b5b-bf65-e037dbc8896f` có `instanceStatus: SUCCEEDED`, `startTimestamp: 2026-11-29T04:37:48.284Z`, `endTimestamp: 2026-11-29T04:37:55.556Z` — **đúng Workflow thật, đúng ID, timestamp khớp khít với lúc app ghi report** (04:37:55.066Z, nằm giữa start/end của workflow run thật).
+- **Loại trừ mọi khả năng khác**: xác nhận `SMIOT_W7_MQTT_TRIGGER` không set (mặc định `false`, đã tắt từ sớm hôm nay) tại đúng thời điểm diễn tập — nghĩa là đường MQTT-ingest **không thể** là nguồn gọi `evaluate_incident_from_mongo`. Chỉ còn lại duy nhất một đường: Datadog Monitor → Workflow thật → callback `/api/integrations/datadog/notification` → code mới trong `main.py` (sửa trong phiên này) → `evaluate_incident_from_mongo`.
+- Kết quả chẩn đoán lần này: `classification: "stale_or_insufficient"`, `action: "check_publish_path"` (vì tại đúng thời điểm evaluate chỉ có 1 mẫu mới mỗi node — bình thường, do Alert thật xảy ra rất nhanh sau khi scenario bắt đầu). Phân loại cụ thể không quan trọng ở đây — điều được chứng minh là **cơ chế kích hoạt chạy đúng, có bằng chứng chéo không thể chối**.
+- Dọn dẹp: dừng scenario qua API, `/healthz` ok (`app/mongo/mqtt=ok`).
+- **Kết luận**: toàn bộ chuỗi "Alert thật tự sinh từ Datadog Monitor 343594187 trên console → Workflow tự gọi → app tự xử lý" đã được xác nhận chạy đúng bằng dữ liệu thật, cross-reference hai nguồn độc lập (Datadog API + MongoDB), không còn là suy luận từ code hay giả lập callback.
+
 ## 2026-11-29 — W7 diễn tập end-to-end THÀNH CÔNG: Datadog → callback → evaluate → report thật
 
 - Mục tiêu: xác nhận bằng diễn tập thật (không phải code review) rằng đường Datadog Monitor+Workflow → app callback → `evaluate_incident_from_mongo` hoạt động đúng, viết report chẩn đoán thật vào incident.
