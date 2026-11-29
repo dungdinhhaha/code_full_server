@@ -1,5 +1,17 @@
 # Nhật ký thay đổi SMIOT
 
+## 2026-11-29 — W7 diễn tập end-to-end THÀNH CÔNG: Datadog → callback → evaluate → report thật
+
+- Mục tiêu: xác nhận bằng diễn tập thật (không phải code review) rằng đường Datadog Monitor+Workflow → app callback → `evaluate_incident_from_mongo` hoạt động đúng, viết report chẩn đoán thật vào incident.
+- Dùng đúng API demo chính thức `/api/demo/scenarios` (Bearer `SMIOT_DEMO_CONTROL_TOKEN`) để khởi động kịch bản S2 (`soil_spike`) thật cho `greenhouse_a` node 1 — không chèn tay vào MongoDB như 2 lần thử đầu (thất bại vì thiếu field/sai schema và đụng in-memory state `_active_scenarios` của simulator).
+- Vướng mắc khi diễn tập (đã xử lý):
+  1. Hai lần thử tay đầu tạo `scenario_runs`/`operational_incidents` doc thiếu field hoặc sai cấu trúc → simulator từ chối (status=rejected) vì xung đột tài nguyên in-memory với run cũ. Xử lý: restart `smiot.service` để xoá state in-memory, rồi dùng đúng API start/stop.
+  2. Correlation trong `main.py` (dòng ~1082) yêu cầu **đúng 1** incident khớp (`len(matches)==1`) trong 15 phút gần nhất cùng farm/node/scenario — một incident "mồ côi" từ lần thử tay đầu vẫn còn `status=open` làm correlation mơ hồ, khiến callback không kích hoạt gì (incident không có `w7_diagnosis`). Xử lý: đóng (`status=recovered`) incident cũ trước khi test.
+  3. Sau khi dọn sạch state và chỉ còn đúng 1 incident khớp, gọi callback thật `/api/integrations/datadog/notification` (Bearer `DATADOG_APP_NOTIFICATION_TOKEN`, không có `incident_id` trong payload để bắt đúng nhánh tự tương quan W7 theo `monitor_id=343594187`+`scenario_code=S2`+`synthetic=true`+`farm_key`+`node_id`) → response `{"result":"received","stored":true,"app_bell_updated":true}`.
+- **Kết quả xác nhận ngay sau callback (T+1s)**: incident `INC-SMIOT-SCENARIO-338DBD1ADB6B7F4D` có field `w7_diagnosis.report` được viết thật — `classification: "threshold_profile_missing"`, `action: "request_approved_threshold_profile"`, `evidence` đầy đủ (2 mẫu mới mỗi node, soil_humidity thật, baseline, node đối chứng, lưu lượng nước, trạng thái tưới), `analysis_source: "mongo_telemetry_after_ingest"`, `ai_request_id` được tạo để giải thích AI chạy nền. Đây CHÍNH LÀ bằng chứng Datadog callback → `evaluate_incident_from_mongo` chạy thật, không phải suy luận từ code.
+- Dọn dẹp: dừng scenario qua API (`action:"stop"`), xác nhận không còn S2 incident mở, flag `SMIOT_W7_MQTT_TRIGGER` vẫn không set (mặc định `false`, Datadog vẫn là chiều active duy nhất), `/healthz` OK.
+- Giới hạn còn lại: đây là callback **giả lập** gọi trực tiếp vào endpoint với đúng token xác thực của app, không phải một Alert thật từ Datadog Monitor 343594187 kích hoạt Workflow W7 thật trên Datadog console rồi Workflow tự gọi app — phần "Datadog console tự phát hiện + tự gọi Workflow" chưa diễn tập (cần quan sát trên Datadog UI thật, không chỉ qua SSM). Nhưng toàn bộ phần app-side (nhận callback đúng schema Workflow sẽ gửi → tương quan đúng incident → gọi evaluate → ghi report) đã CHỨNG MINH chạy đúng.
+
 ## 2026-11-29 — Tắt đường MQTT trigger W7, giữ Datadog là chiều duy nhất + diễn tập
 
 - Mục tiêu: sau khi sửa `main.py` để Datadog cũng kích hoạt W7 evaluate, hiện tại có 2 đường ngang hàng (MQTT-ingest + Datadog-callback). Tắt MQTT trigger mặc định, giữ Datadog là chiều active duy nhất; cho phép re-enable MQTT qua env flag nếu cần.
