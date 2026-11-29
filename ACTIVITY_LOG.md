@@ -1,3 +1,13 @@
+## 2026-11-29 — Nối pha "Agent điều tra" (AI chẩn đoán + duyệt bằng chứng) vào trang hồ sơ thật
+
+- Theo yêu cầu người dùng sau khi xem panel "Chẩn đoán nguyên nhân" đẹp trên bản preview local (port 8091): phát hiện `render_incident_agent` (`agent/web_live.py`) — module chính docstring của nó ghi rõ "Web thật và bản xem trước cùng đi qua render_incident_agent" — **chưa từng được gọi từ `pages/incident.py`** (trang hồ sơ thật trên EC2). `AGENTS.md` ghi "đã lên thật cho MỌI hồ sơ" là thông tin cũ/sai so với code hiện tại.
+- Xác nhận `agent/live_case.py` (đọc MongoDB/Datadog trực tiếp cho pha agent) đã generic sẵn, có `soil_humidity_spike` trong `NO_ACK_KINDS` — tức module được thiết kế để dùng cho cả Ca3 (W3/service_down) và W7 ngay từ đầu, chỉ thiếu bước gọi.
+- Sửa `pages/incident.py`: gọi `render_incident_agent(inc)` ngay sau `_render(...)`, chỉ khi `kind in {"service_down", "soil_humidity_spike"}`, bọc try/except để lỗi phần agent không làm vỡ phần còn lại của trang. Với W7, `recovery_report` (snapshot RAM/đĩa) không áp dụng nên chỉ hiện phần "AI agent tìm bằng chứng thiếu + duyệt ghi `incident_evidence_links`"; W7 đã có pha chẩn đoán nguyên nhân riêng (`_w7_response`).
+- Kiểm trên EC2: 3 file phụ thuộc (`agent/web_live.py`, `agent/live_case.py`, `agent/case_hunt.py`) + khoá AI (`/etc/smiot/ai.key`) + thư mục log (`/var/lib/smiot-agent/runs`) + `DD_API_KEY` đều đã có sẵn từ lần triển khai 28/11, không cần thêm gì.
+- Đồng thời rút ngắn text AI ở cả 2 panel theo yêu cầu người dùng ("vài chữ thôi"): `agent/web_case.py` (Ca3, preview local) và `_w7_response` trong `pages/incident.py` (W7, đã deploy thật) — dùng `_clip()` giới hạn ~50-70 ký tự, kèm tooltip xem đầy đủ ở chỗ hỗ trợ được.
+- Test cục bộ: 108/108 test liên quan trang hồ sơ đạt (`test_incident_*`, `test_ui_datadog_first`). Triển khai EC2: sao lưu `pages/incident.py.backup.20261129T121537.v3`, `agent/web_case.py.backup.20261129T121102`, `pages/incident.py.backup.20261129T121102.v2`; patch đúng 1 vị trí mỗi lần; compile + import sanity (dùng đúng venv) đạt; service restart active; `/healthz` ok.
+- Giới hạn: chưa tự xác nhận bằng mắt trên trình duyệt vì trang yêu cầu đăng nhập (không tự nhập mật khẩu); nhờ người dùng tự mở link kiểm tra.
+
 ## 2026-11-29 — W7: Hồ sơ hoàn chỉnh 100% (detected_at + metric chart + tự phục hồi, không can thiệp tay)
 
 - Theo phản hồi người dùng: trang hồ sơ thiếu "mốc phát hiện" và "metric phát hiện" cho ca W7 (`soil_humidity_spike`); kịch bản test trước đó tự gọi "stop" bên ngoài nên không tạo được `w7_profile_recovery`/`recovery_verification` — hồ sơ treo ở "recovering" mãi.
