@@ -132,7 +132,7 @@ def main() -> int:
                               {"$set": trace_event, "$setOnInsert": {"created_at": now}}, upsert=True)
 
     print(f"Seeded harvest gallery: farm={FARM_KEY}, lot={LOT_ID}, stages={len(STAGES)}, window=33-45 days.")
-    print(f"Customer URL: {os.getenv('SMIOT_PUBLIC_BASE_URL', 'https://13-238-30-218.sslip.io').rstrip('/')}/lot/{public_token}")
+    print(f"Customer URL: {os.getenv('SMIOT_PUBLIC_BASE_URL', 'https://13-236-142-130.sslip.io').rstrip('/')}/lot/{public_token}")
     return 0
 
 

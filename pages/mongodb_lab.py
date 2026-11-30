@@ -245,7 +245,13 @@ def mongodb_lab_page():
                         with body:
                             state_panel("empty", "Chưa có lô dưa trong nhà màng này", "Chọn nhà màng khác ở thanh trên.")
                         return
-                    options = {row["lot_id"]: f"{row.get('crop_name', 'Dưa lưới')} · {row['lot_id']}" for row in lots}
+                    options = {
+                        row["lot_id"]: (
+                            f"{row.get('crop_name', 'Dưa lưới')} · {row['lot_id']}"
+                            + (" · MÔ PHỎNG AI" if row.get("prediction_demo_id") else "")
+                        )
+                        for row in lots
+                    }
                     if state.get("selected_harvest_farm") != key or state.get("selected_harvest_lot") not in options:
                         state["selected_harvest_lot"] = lots[0]["lot_id"]
                     state["selected_harvest_farm"] = key
@@ -265,6 +271,14 @@ def mongodb_lab_page():
                         run.io_bound(load_harvest_story, key, lot_id),
                         run.io_bound(stage_images_for_lot, key, lot_id),
                         return_exceptions=True)
+                    prediction = None
+                    if isinstance(result, dict) and result.get("crop_cycle"):
+                        try:
+                            from service.harvest_prediction import predict_harvest
+                            prediction = await run.io_bound(predict_harvest, result)
+                        except Exception as exc:
+                            prediction = {"status": "insufficient_data", "explanation":
+                                          f"Chưa tính được dự báo ({type(exc).__name__}). Lịch tham khảo của lô vẫn hiển thị bên dưới."}
                     body.clear()
                     with body:
                         if isinstance(result, Exception):
@@ -274,17 +288,76 @@ def mongodb_lab_page():
                         if not result.get("crop_cycle"):
                             state_panel("empty", "Lô này chưa có ngày đậu quả", "Chưa thể tính lịch dự kiến kiểm tra quả.")
                             return
-                        _render_lot(result, images)
+                        _render_lot(result, images, prediction)
 
                 ui.timer(0.1, load_lots, once=True)
 
 
-def _render_lot(result: dict[str, Any], images: Any) -> None:
+def _prediction_day(value: Any) -> date | None:
+    if isinstance(value, datetime):
+        return value.date()
+    if isinstance(value, date):
+        return value
+    if isinstance(value, str):
+        try:
+            return date.fromisoformat(value[:10])
+        except ValueError:
+            return None
+    return None
+
+
+def _render_prediction(prediction: dict[str, Any]) -> None:
+    """Use the existing progress panel and visual primitives; no new page layout."""
+    if not isinstance(prediction, dict):
+        return
+    method = prediction.get("status")
+    labels = {"ml": "Dự báo từ mô hình học máy", "gdd": "Ước tính theo nhiệt tích lũy (GDD)",
+              "insufficient_data": "Chưa đủ dữ liệu dự báo"}
+    with ui.element("div").classes("sm-inline").style("margin-top:12px"):
+        status_chip("info" if method in {"ml", "gdd"} else "none",
+                    labels.get(method, "Dự báo chưa sẵn sàng"))
+        if prediction.get("synthetic") is True:
+            status_chip("sim", "Dữ liệu mô phỏng")
+    predicted = _prediction_day(prediction.get("predicted_date"))
+    early = _prediction_day(prediction.get("window_start"))
+    late = _prediction_day(prediction.get("window_end"))
+    if method in {"ml", "gdd"}:
+        values = []
+        if predicted:
+            values.append(("Ngày dự kiến kiểm tra thu hoạch", _date(predicted)))
+        if early and late and early <= late:
+            values.append(("Khoảng dự kiến", f"{_date(early)} đến {_date(late)}"))
+        if prediction.get("confidence_label"):
+            values.append(("Độ tin cậy", str(prediction["confidence_label"])))
+        if values:
+            facts(values)
+    if prediction.get("explanation"):
+        source_note(str(prediction["explanation"]))
+    flags = prediction.get("data_flags") or []
+    if isinstance(flags, (list, tuple)):
+        for flag in flags:
+            ui.label(str(flag)).classes("sm-note")
+    if method == "ml":
+        source_note("Mô hình chỉ hỗ trợ chọn ngày kiểm tra quả. Người trồng kiểm tra thực tế trước khi thu hoạch.")
+    elif method == "gdd":
+        source_note("Đây là ước tính theo GDD; chưa phải kết quả từ mô hình học máy.")
+
+
+def _render_lot(result: dict[str, Any], images: Any, prediction: dict[str, Any] | None = None) -> None:
     today = datetime.now(timezone.utc).date()
     cycle = result["crop_cycle"]
     image_error = isinstance(images, Exception)
     image_rows: list[dict[str, Any]] = [] if image_error else list(images or [])
     nodes = result.get("nodes") or []
+
+    if cycle.get("prediction_input_mode") == "operational_farm":
+        samples = result.get("latest_node_samples") or []
+        if samples:
+            source_note("Nhiệt độ mới nhất của Greenhouse A: " + " · ".join(
+                f"Node {item.get('meta', {}).get('node_id')}: "
+                f"{item.get('readings', {}).get('air_temp')} °C"
+                for item in samples
+            ) + f". Cập nhật lúc {samples[0].get('timestamp').isoformat() if samples[0].get('timestamp') else 'không rõ'}; thiết bị đang mô phỏng.")
 
     # 1. Tien do
     with panel("Tiến độ dưa lưới", "Các mốc đều là dự kiến"):
@@ -309,6 +382,8 @@ def _render_lot(result: dict[str, Any], images: Any) -> None:
             coverage = result["coverage_pct"]
             stat("Dữ liệu đủ", coverage, "%", f"{result['complete_node_days']}/{result['possible_node_days']} ngày-node đủ mẫu",
                  level="watch" if coverage < MIN_COVERAGE * 100 else None)
+        if prediction is not None:
+            _render_prediction(prediction)
         spans = stage_spans(image_rows, result["pollination_day"], result["harvest_late"])
         ui.echart(timeline_option(result, spans, today)).classes("sm-chart").style("height:190px;margin-top:10px")
         source_note(f"Dự kiến kiểm tra quả {_date(result['harvest_early'])} đến {_date(result['harvest_late'])} "
@@ -326,7 +401,10 @@ def _render_lot(result: dict[str, Any], images: Any) -> None:
                 with ui.element("div"):
                     ui.label("Nhiệt tích lũy (GDD) theo ngày").classes("lab-chart-title")
                     ui.echart(daily_option(result, "cumulative_gdd_context", "°C·ngày")).classes("sm-chart").style("height:240px")
-                    source_note(f"MongoDB, telemetry lịch sử theo giờ. GDD là chỉ báo ngữ cảnh, nền 10 °C. {span_text}")
+                    if cycle.get("prediction_input_mode") == "operational_farm":
+                        source_note(f"MongoDB, telemetry Greenhouse A Node 1 + Node 2; giá trị thiết bị mô phỏng, trung bình theo ngày UTC. GDD ngữ cảnh dùng nền tham khảo 10 °C. {span_text}")
+                    else:
+                        source_note(f"MongoDB, telemetry lịch sử theo giờ. GDD là chỉ báo ngữ cảnh, nền 10 °C. {span_text}")
                 with ui.element("div"):
                     ui.label("Tổng nhiệt tích lũy theo node").classes("lab-chart-title")
                     ui.echart(gdd_total_option(result)).classes("sm-chart").style("height:240px")

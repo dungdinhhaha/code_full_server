@@ -71,7 +71,7 @@ def customer_lot_by_token(token: str) -> dict[str, Any] | None:
 
 
 def public_lot_url(token: str) -> str:
-    base = os.getenv("SMIOT_PUBLIC_BASE_URL", "https://13-238-30-218.sslip.io").rstrip("/")
+    base = os.getenv("SMIOT_PUBLIC_BASE_URL", "https://13-236-142-130.sslip.io").rstrip("/")
     return f"{base}/lot/{token}"
 
 

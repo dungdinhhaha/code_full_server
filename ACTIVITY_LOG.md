@@ -145,3 +145,44 @@
 - Đã đọc hướng dẫn, ghi nhận repo dirty, chia 3 agent với quyền sở hữu file riêng. Tạo TASKS.md, PROCESS.md, PROGRESS.md và cập nhật ưu tiên mới trong AGENTS.md.
 - Đang triển khai local; chưa áp dụng cấu hình live. Phát hiện ingest nằm trong app, cần tách worker để không mất thu dữ liệu khi app dừng.
 
+## 2026-11-30 — Đưa dự đoán thu hoạch vào trang mùa vụ hiện có
+- Tham chiếu: `https://github.com/Thuloan081026/IOT/tree/main/D%E1%BB%B1%20%C4%91o%C3%A1n`. Đã đọc README, trang `src/api/static/index.html`, pipeline tính GDD/đặc trưng và trainer Ridge. `scripts/generate_dataset.py` cho thấy dữ liệu huấn luyện trong repo là dữ liệu tạo sinh, dù một số hàng ghi `synthetic=false`; không dùng MAE/R² repo như cam kết cho SMIOT.
+- UI: `pages/mongodb_lab.py` thêm dự báo vào panel “Tiến độ dưa lưới” hiện có, không thêm menu, route, CSS hoặc thay bố cục; gọi dự báo trong worker và lỗi riêng không làm hỏng trang mùa vụ.
+- Data: `service/mongodb_showcase.py` đưa trung bình độ ẩm không khí/đất, nhiệt độ đất và biên nhiệt độ ngày vào kết quả từ aggregation MongoDB. Dự báo dùng telemetry vận hành cùng farm từ ngày đậu quả, loại các dòng seed lịch sử cố định; telemetry thiết bị mô phỏng vẫn được nhận nhưng giữ nhãn synthetic. Biểu đồ lịch sử hiện tại vẫn có thể hiển thị seed theo thiết kế cũ.
+- Model: thêm `service/harvest_prediction.py`, `service/models/harvest_ridge_reference.json`, `scripts/export_harvest_reference_model.py`. Runtime tính từ telemetry vận hành MongoDB và dùng Ridge JSON; không nạp pickle. Chặn dự báo ML khi thiếu 7 ngày, độ phủ thấp, thiếu cảm biến, mẫu quá cũ hoặc model không khớp. GDD chỉ chạy khi `target_gdd` có trên chu kỳ; còn lại báo chưa đủ dữ liệu.
+- Cập nhật `TASKS.md`, `PROCESS.md`, `PROGRESS.md`. Agent UI đã chạy py_compile và smoke test ba trạng thái; root chưa xác minh ứng dụng với MongoDB thật hoặc trình duyệt. Chưa triển khai EC2. Việc mở: thu nhãn ngày thu hoạch thật, huấn luyện/kiểm định theo chu kỳ; sau đó kiểm giao diện live.
+
+## 2026-11-30 — Chuẩn bị mẫu MongoDB mô phỏng cho dự báo end-to-end
+- Tạo `scripts/seed_harvest_prediction_demo.py` để thêm lô `melon-ai-prediction-demo-v1` và 30 ngày telemetry theo giờ, tất cả đánh dấu synthetic; không ghi đè hay xóa dữ liệu hiện có.
+- Cập nhật `service/mongodb_showcase.py` và `service/harvest_prediction.py` để truy vấn riêng theo `prediction_demo_id` và node ảo 99; danh sách lô gắn nhãn “MÔ PHỎNG AI”.
+- Đã thử chạy seed: thất bại trước thao tác ghi vì Atlas trả lỗi TLS `SSL handshake failed`; chưa có mẫu demo được xác nhận trong MongoDB và chưa có dự báo live.
+- Đã thử đọc MongoDB chỉ đọc ở lượt trước cũng gặp cùng lỗi TLS. Cần kết nối từ host có quyền truy cập cụm Atlas để seed, sau đó mở lô demo kiểm tra dự báo.
+
+## 2026-11-30 — Seed đúng MongoDB EC2 và bật dự báo trên web
+- Người dùng xác nhận MongoDB nằm trên EC2. Kiểm tra AWS cho thấy đúng instance `i-00bf2d3591d3ee0a2`, app active, MongoDB local `127.0.0.1`, database `smiot`; `/healthz` trước thay đổi là app/MongoDB/MQTT `ok`.
+- `.env` trên máy dev trỏ một Atlas khác và lỗi TLS; không dùng endpoint đó cho thao tác dự án. Dùng SSM, nạp `/etc/smiot/app.env`, seed đúng MongoDB trên EC2: lô `melon-ai-prediction-demo-v1`, 732 mẫu synthetic theo giờ, node ảo 99, 30 ngày lịch sử. Không cập nhật/xóa telemetry khác.
+- Triển khai `service/mongodb_showcase.py`, `service/harvest_prediction.py`, `service/models/harvest_ridge_reference.json`, `pages/mongodb_lab.py`; sao lưu trước tại `/var/backups/smiot/harvest-prediction-20261130T112040Z`. Restart thành công; `/healthz` sau deploy: app/MongoDB/MQTT đều `ok`.
+- Gọi predictor trên EC2: đọc 720 mẫu thuộc 30 ngày hoàn chỉnh, coverage 100%, trả status `ml`, ngày tham khảo `2026-12-12`, cửa sổ kiểm tra `2026-12-03` đến `2026-12-15`, `synthetic=true`. Đây là kết quả demo từ model tham khảo sinh dữ liệu, không phải độ chính xác đã kiểm chứng trên vụ thật.
+- Gói chuyển file tạm trên S3 đã xóa sau triển khai. Chưa xác minh giao diện bằng trình duyệt; cần mở Mùa vụ & truy xuất → Greenhouse A → chọn lô có nhãn “MÔ PHỎNG AI”.
+- Đã mở route web trực tiếp; app chuyển sang `/login`, nên chưa có phiên đăng nhập để kiểm tra hình ảnh trang sau khi chọn lô. Không dùng thông tin đăng nhập được lưu trữ để vượt bước này.
+
+
+## 2026-11-30 — Sửa nguồn nhiệt độ dự báo về Greenhouse A
+- Vấn đề: trang đang hiển thị Node 99 với chuỗi dữ liệu seed riêng, không đại diện telemetry của Greenhouse A.
+- Sửa: chuyển metadata lô demo sang `prediction_input_mode=operational_farm`, chọn Node 1 + Node 2 của `greenhouse_a`; không chèn hoặc sửa telemetry. Truy vấn biểu đồ/dự báo lọc đúng farm/node và loại lịch sử seed cố định; UI hiện nhiệt độ mới nhất từng node, kèm nhãn thiết bị mô phỏng.
+- Phát hiện lỗi bộ đếm ngày đủ mẫu (pipeline trả `complete`, code đọc `day_complete`); đã sửa và triển khai lại.
+- Backup EC2: `/var/backups/smiot/harvest-prediction-farm-a-20261130T134158Z`; `smiot.service` active.
+- Kiểm tra live 30/11/2026 13:44 UTC: Node 1 28,6 °C; Node 2 28,7 °C; predictor `ml`; coverage 90%; `/healthz` app/MongoDB/MQTT `ok`.
+- Giới hạn: thiết bị/telemetry mô phỏng; Ridge tham khảo chưa hiệu chuẩn với ngày thu hoạch thật. Chưa xem trực quan bằng trình duyệt vì chưa có phiên đăng nhập.
+
+## 2026-11-30 — Đổi IP public EC2 SMIOT
+- Người dùng yêu cầu đổi IP khác. EIP mới được cấp: `13.236.142.130` (`eipalloc-02f4081820585a117`), gắn vào ENI của instance SMIOT `i-00bf2d3591d3ee0a2`.
+- Cập nhật Nginx sang `13-236-142-130.sslip.io`, phát hành chứng chỉ Let's Encrypt mới (hạn 28/02/2027), đặt `SMIOT_PUBLIC_BASE_URL` mới và cập nhật fallback URL trong `service/traceability.py` cùng `scripts/seed_harvest_story.py`.
+- Sau khi xác minh HTTPS hoạt động, giải phóng EIP cũ `13.238.30.218`; không để IP cũ và EIP mới cùng bị tính phí.
+- Kiểm tra live: `https://13-236-142-130.sslip.io/healthz` trả app/MongoDB/MQTT `ok`; trang gốc HTTPS trả 200; cấu hình Nginx hợp lệ.
+- Backup trước khi đổi: `/var/backups/smiot/nginx-smiot-before-ip-switch-20261130` và `/var/backups/smiot/app-env-before-ip-switch-20261130`.
+
+## 2026-11-30 — Đóng gói mã nguồn lên nhánh GitHub mới
+- Tạo nhánh `feat/greenhouse-a-live-telemetry` từ nhánh `feat/standalone-recovery-uth-branding`.
+- Chỉ chọn code, cấu hình an toàn, tài liệu dự án và test phù hợp; loại `.claude/`, artifacts trong `outputs/`, file môi trường và khóa.
+- Đã kiểm tra `git diff --cached --check` và quét mẫu credential phổ biến trên các file chuẩn bị commit; chưa chạy test suite trong bước upload.

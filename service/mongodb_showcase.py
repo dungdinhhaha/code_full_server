@@ -30,15 +30,30 @@ def vpd_kpa(air_temp_c: float, relative_humidity_pct: float) -> float | None:
     return round(saturation_vapor_pressure * (1.0 - humidity / 100.0), 4)
 
 
-def harvest_pipeline(farm_key: str, start: datetime, end: datetime) -> list[dict[str, Any]]:
-    """Aggregate raw sensor samples into daily coverage and heat context in MongoDB."""
-    return [
-        {"$match": {
+def harvest_pipeline(farm_key: str, start: datetime, end: datetime,
+                    source_mode: str = "demo", node_id: int | list[int] | None = None,
+                    source_scope: dict[str, Any] | None = None) -> list[dict[str, Any]]:
+    """Aggregate telemetry into daily coverage; keep demo and live data separate."""
+    if source_mode == "demo":
+        source_query = {"source.demo_seed_version": "smiot-demo-history-v2"}
+    elif source_mode == "operational":
+        # Current MQTT/virtual-device stream is eligible but explicitly tagged synthetic.
+        source_query = {"source.demo_seed_version": {"$exists": False}}
+    else:
+        # Strict physical/non-synthetic stream, for future real-device-only analysis.
+        source_query = {"source.demo_seed_version": {"$exists": False}, "source.synthetic": {"$ne": True}}
+    match = {
             "meta.measurement_type": "node", "meta.farm_key": farm_key,
             "timestamp": {"$gte": start, "$lt": end},
             "readings.air_temp": {"$type": "number"}, "meta.node_id": {"$type": "number"},
-            "source.demo_seed_version": "smiot-demo-history-v2",
-        }},
+            **source_query,
+        }
+    if node_id is not None:
+        match["meta.node_id"] = {"$in": node_id} if isinstance(node_id, list) else node_id
+    if source_scope:
+        match.update(source_scope)
+    return [
+        {"$match": match},
         {"$set": {
             "vpd_kpa": {"$cond": [
                 {"$and": [
@@ -74,10 +89,16 @@ def harvest_pipeline(farm_key: str, start: datetime, end: datetime) -> list[dict
             "samples": {"$sum": 1}, "first_sample": {"$min": "$timestamp"},
             "last_sample": {"$max": "$timestamp"}, "max_gap_seconds": {"$max": "$sample_gap_seconds"},
             "mean_air_temp_c": {"$avg": "$readings.air_temp"},
+            "mean_air_hum_pct": {"$avg": "$readings.air_hum"},
+            "mean_soil_temp_c": {"$avg": "$readings.soil_temp"},
+            "mean_soil_hum_pct": {"$avg": "$readings.soil_hum"},
             "mean_vpd_kpa": {"$avg": "$vpd_kpa"},
             "vpd_samples": {"$sum": {"$cond": [{"$isNumber": "$vpd_kpa"}, 1, 0]}},
             "min_air_temp_c": {"$min": "$readings.air_temp"}, "max_air_temp_c": {"$max": "$readings.air_temp"},
-            "synthetic_samples": {"$sum": {"$cond": [{"$eq": ["$source.synthetic", True]}, 1, 0]}},
+            "synthetic_samples": {"$sum": {"$cond": [{"$or": [
+                {"$eq": ["$source.synthetic", True]},
+                {"$ne": [{"$type": "$source.demo_seed_version"}, "missing"]},
+            ]}, 1, 0]}},
         }},
         {"$setWindowFields": {
             "partitionBy": {"farm": "$_id.farm", "node": "$_id.node"},
@@ -112,7 +133,8 @@ def harvest_pipeline(farm_key: str, start: datetime, end: datetime) -> list[dict
         }},
         {"$project": {"_id": 0, "node_id": "$_id.node", "day": "$_id.day", "samples": 1,
                        "first_sample": 1, "last_sample": 1, "mean_air_temp_c": 1, "min_air_temp_c": 1,
-                       "max_air_temp_c": 1, "coverage_pct": 1, "max_observed_gap_seconds": 1,
+                       "max_air_temp_c": 1, "mean_air_hum_pct": 1, "mean_soil_temp_c": 1,
+                       "mean_soil_hum_pct": 1, "coverage_pct": 1, "max_observed_gap_seconds": 1,
                        "day_complete": 1, "gdd_context": 1, "cumulative_gdd_context": 1,
                        "rolling_7d_mean_temp_c": 1, "mean_vpd_kpa": 1,
                        "vpd_samples": 1, "synthetic_samples": 1}},
@@ -121,7 +143,100 @@ def harvest_pipeline(farm_key: str, start: datetime, end: datetime) -> list[dict
 
 
 def list_harvest_lots(farm_key: str = "greenhouse_a") -> list[dict[str, Any]]:
-    return list(collection("crop_cycles").find({"farm_key": farm_key}, {"_id": 0, "lot_id": 1, "crop_name": 1, "fruit_set_at": 1}).sort("fruit_set_at", -1))
+    return list(collection("crop_cycles").find(
+        {"farm_key": farm_key},
+        {"_id": 0, "lot_id": 1, "crop_name": 1, "fruit_set_at": 1,
+         "cultivar": 1, "synthetic": 1, "prediction_demo_id": 1},
+    ).sort("fruit_set_at", -1))
+
+
+def load_live_harvest_inputs(farm_key: str, fruit_set_at: Any,
+                             prediction_demo_id: str | None = None,
+                             prediction_node_id: int | None = None,
+                             prediction_node_ids: list[int] | None = None,
+                             operational_farm_stream: bool = False) -> dict[str, Any]:
+    """Load operational MongoDB telemetry, excluding fixed historical seed rows."""
+    fruit_day = fruit_set_at.date() if isinstance(fruit_set_at, datetime) else fruit_set_at
+    if not isinstance(fruit_day, date):
+        return {"days": [], "raw_count": 0, "latest_freshness_minutes": None}
+    if isinstance(fruit_set_at, datetime) and fruit_set_at.tzinfo is None:
+        fruit_set_at = fruit_set_at.replace(tzinfo=timezone.utc)
+    start = datetime.combine(fruit_day, time.min, timezone.utc)
+    today = datetime.now(timezone.utc).date()
+    end = datetime.combine(today, time.min, timezone.utc)
+    query = {
+        "meta.measurement_type": "node", "meta.farm_key": farm_key,
+        "timestamp": {"$gte": start, "$lt": datetime.now(timezone.utc)},
+        "readings.air_temp": {"$type": "number"}, "meta.node_id": {"$type": "number"},
+        "source.demo_seed_version": {"$exists": False},
+    }
+    source_scope = None
+    if prediction_demo_id:
+        source_scope = {"meta.ai_prediction_demo_id": prediction_demo_id}
+        query.update(source_scope)
+        if prediction_node_id is not None:
+            query["meta.node_id"] = prediction_node_id
+    selected_nodes = prediction_node_ids or ([prediction_node_id] if prediction_node_id is not None else None)
+    if selected_nodes:
+        query["meta.node_id"] = {"$in": selected_nodes} if len(selected_nodes) > 1 else selected_nodes[0]
+    telemetry = collection("telemetry")
+    raw_count = telemetry.count_documents(query)
+    latest = telemetry.find_one(
+        query, {"_id": 0, "timestamp": 1}, sort=[("timestamp", -1)]
+    )
+    latest_at = latest.get("timestamp") if latest else None
+    if latest_at and latest_at.tzinfo is None:
+        latest_at = latest_at.replace(tzinfo=timezone.utc)
+    freshness = (round((datetime.now(timezone.utc) - latest_at.astimezone(timezone.utc)).total_seconds() / 60, 1)
+                 if latest_at else None)
+    daily = list(telemetry.aggregate(
+        harvest_pipeline(farm_key, start, end, source_mode="operational",
+                         node_id=selected_nodes or prediction_node_id, source_scope=source_scope), allowDiskUse=True
+    )) if start < end else []
+    if selected_nodes and len(selected_nodes) > 1:
+        grouped: dict[date, list[dict[str, Any]]] = {}
+        for row in daily:
+            day = row["day"].date() if isinstance(row.get("day"), datetime) else row.get("day")
+            if isinstance(day, date):
+                grouped.setdefault(day, []).append(row)
+        merged = []
+        average_fields = ("mean_air_temp_c", "mean_air_hum_pct", "mean_soil_temp_c",
+                          "mean_soil_hum_pct", "mean_vpd_kpa")
+        for day, rows in sorted(grouped.items()):
+            row = {"day": day, "complete": len(rows) == len(selected_nodes)
+                   and all(item.get("day_complete") for item in rows),
+                   "samples": sum(int(item.get("samples", 0)) for item in rows),
+                   "synthetic_samples": sum(int(item.get("synthetic_samples", 0)) for item in rows)}
+            for field in average_fields:
+                values = [float(item[field]) for item in rows if item.get(field) is not None]
+                row[field] = sum(values) / len(values) if values else None
+            for field, op in (("min_air_temp_c", min), ("max_air_temp_c", max)):
+                values = [float(item[field]) for item in rows if item.get(field) is not None]
+                row[field] = op(values) if values else None
+            row["synthetic"] = any(item.get("synthetic_samples", 0) for item in rows)
+            merged.append(row)
+        daily = merged
+    complete_count = sum(bool(row.get("complete", row.get("day_complete"))) for row in daily)
+    possible_days = max(0, (today - fruit_day).days)
+    recent_start = today - timedelta(days=7)
+    complete_dates = [
+        row["day"].date() if isinstance(row.get("day"), datetime) else row.get("day")
+        for row in daily if row.get("complete", row.get("day_complete"))
+    ]
+    recent_complete = sum(isinstance(day, date) and recent_start <= day < today for day in complete_dates)
+    latest_complete_day = max((day for day in complete_dates if isinstance(day, date)), default=None)
+    return {
+        "days": [{**row, "day": row["day"].date() if isinstance(row.get("day"), datetime) else row.get("day"),
+                   "complete": bool(row.get("complete", row.get("day_complete")))} for row in daily],
+        "raw_count": raw_count,
+        "complete_days": complete_count,
+        "possible_days": possible_days,
+        "coverage_pct": round(complete_count / possible_days * 100, 1) if possible_days else 0.0,
+        "recent_complete_days": recent_complete,
+        "recent_coverage_pct": round(recent_complete / 7 * 100, 1),
+        "latest_complete_day": latest_complete_day,
+        "latest_freshness_minutes": freshness,
+    }
 
 
 def load_harvest_story(farm_key: str = "greenhouse_a", lot_id: str | None = None) -> dict[str, Any]:
@@ -164,14 +279,33 @@ def load_harvest_story(farm_key: str = "greenhouse_a", lot_id: str | None = None
     start = datetime.combine(pollination_day, time.min, timezone.utc)
     end = datetime.combine(today, time.min, timezone.utc)  # only closed UTC days for coverage
     telemetry = collection("telemetry")
+    prediction_demo_id = cycle.get("prediction_demo_id")
+    prediction_node_id = cycle.get("prediction_node_id")
+    prediction_node_ids = cycle.get("prediction_node_ids")
+    operational_farm_stream = cycle.get("prediction_input_mode") == "operational_farm"
+    source_scope = ({"meta.ai_prediction_demo_id": prediction_demo_id} if prediction_demo_id else None)
+    selected_nodes = prediction_node_ids or ([prediction_node_id] if prediction_node_id is not None else None)
+    node_filter = {"$in": selected_nodes} if selected_nodes and len(selected_nodes) > 1 else (
+        selected_nodes[0] if selected_nodes else {"$type": "number"})
     query = {"meta.measurement_type": "node", "meta.farm_key": farm_key,
              "timestamp": {"$gte": start, "$lt": end}, "readings.air_temp": {"$type": "number"},
-             "meta.node_id": {"$type": "number"}, "source.demo_seed_version": "smiot-demo-history-v2"}
+             "meta.node_id": node_filter}
+    if prediction_demo_id:
+        query.update(source_scope or {})
+        query["source.demo_seed_version"] = {"$exists": False}
+    elif not operational_farm_stream:
+        query["source.demo_seed_version"] = "smiot-demo-history-v2"
+    else:
+        query["source.demo_seed_version"] = {"$exists": False}
     count_started = perf_counter()
     raw_count = telemetry.count_documents(query)
     count_ms = (perf_counter() - count_started) * 1000
     aggregate_started = perf_counter()
-    daily = list(telemetry.aggregate(harvest_pipeline(farm_key, start, end), allowDiskUse=True))
+    daily = list(telemetry.aggregate(
+        harvest_pipeline(farm_key, start, end,
+                         source_mode="operational" if (prediction_demo_id or operational_farm_stream) else "demo",
+                         node_id=selected_nodes or prediction_node_id, source_scope=source_scope),
+        allowDiskUse=True))
     aggregate_ms = (perf_counter() - aggregate_started) * 1000
 
     by_node: dict[int, dict[date, dict[str, Any]]] = {}
@@ -194,11 +328,17 @@ def load_harvest_story(farm_key: str = "greenhouse_a", lot_id: str | None = None
                     "samples": int(row.get("samples", 0)) if row else 0,
                     "coverage_pct": round(float(row.get("coverage_pct", 0)), 1) if row else 0,
                     "mean_air_temp_c": round(float(row["mean_air_temp_c"]), 2) if row else None,
+                    "min_air_temp_c": round(float(row["min_air_temp_c"]), 2) if row and row.get("min_air_temp_c") is not None else None,
+                    "max_air_temp_c": round(float(row["max_air_temp_c"]), 2) if row and row.get("max_air_temp_c") is not None else None,
+                    "mean_air_hum_pct": round(float(row["mean_air_hum_pct"]), 2) if row and row.get("mean_air_hum_pct") is not None else None,
+                    "mean_soil_temp_c": round(float(row["mean_soil_temp_c"]), 2) if row and row.get("mean_soil_temp_c") is not None else None,
+                    "mean_soil_hum_pct": round(float(row["mean_soil_hum_pct"]), 2) if row and row.get("mean_soil_hum_pct") is not None else None,
                     "rolling_7d_mean_temp_c": round(float(row["rolling_7d_mean_temp_c"]), 2) if row and row.get("rolling_7d_mean_temp_c") is not None else None,
                     "mean_vpd_kpa": round(float(row["mean_vpd_kpa"]), 3) if row and row.get("mean_vpd_kpa") is not None else None,
                     "vpd_samples": int(row.get("vpd_samples", 0)) if row else 0,
                     "gdd_context": round(float(row["gdd_context"]), 2) if row and row.get("gdd_context") is not None else None,
                     "cumulative_gdd_context": round(float(row["cumulative_gdd_context"]), 2) if row and row.get("cumulative_gdd_context") is not None else None}
+            item["synthetic_samples"] = int(row.get("synthetic_samples", 0)) if row else 0
             node_rows.append(item)
             if row:
                 chart_days.append(item)
@@ -214,7 +354,18 @@ def load_harvest_story(farm_key: str = "greenhouse_a", lot_id: str | None = None
     latest_query = {"meta.measurement_type": "node", "meta.farm_key": farm_key,
                     "readings.air_temp": {"$type": "number"}, "meta.node_id": {"$type": "number"},
                     "source.demo_seed_version": {"$exists": False}}
-    latest = telemetry.find_one(latest_query, {"_id": 0, "timestamp": 1, "meta.node_id": 1, "readings.air_temp": 1}, sort=[("timestamp", -1)])
+    if selected_nodes:
+        latest_query["meta.node_id"] = {"$in": selected_nodes}
+    latest_rows = list(telemetry.find(
+        latest_query, {"_id": 0, "timestamp": 1, "meta.node_id": 1,
+                       "readings.air_temp": 1, "readings.air_hum": 1,
+                       "readings.soil_temp": 1, "readings.soil_hum": 1}
+    ).sort("timestamp", -1).limit(100))
+    latest_by_node = {}
+    for item in latest_rows:
+        latest_by_node.setdefault(item.get("meta", {}).get("node_id"), item)
+    latest_node_samples = list(latest_by_node.values())
+    latest = latest_node_samples[0] if latest_node_samples else None
     latest_at = latest["timestamp"] if latest else None
     if latest_at and latest_at.tzinfo is None:
         latest_at = latest_at.replace(tzinfo=timezone.utc)
@@ -231,6 +382,7 @@ def load_harvest_story(farm_key: str = "greenhouse_a", lot_id: str | None = None
         "aggregation_ms": round(aggregate_ms, 2), "nodes": nodes, "chart_days": chart_days,
         "heat_by_node": heat_by_node,
         "latest_freshness_minutes": freshness_minutes,
+        "latest_node_samples": latest_node_samples,
         "complete_node_days": sum(node["complete_days"] for node in nodes),
         "possible_node_days": sum(node["expected_days"] for node in nodes),
         "coverage_pct": round(sum(node["complete_days"] for node in nodes) / max(1, sum(node["expected_days"] for node in nodes)) * 100, 1),

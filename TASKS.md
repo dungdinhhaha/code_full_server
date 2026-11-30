@@ -24,3 +24,33 @@ Một EC2 chạy app, MongoDB, Mosquitto, bộ thu dữ liệu độc lập và 
 - [ ] Supervisor và bộ thu dữ liệu độc lập.
 - [ ] Giao diện và nhận diện UTH.
 - [ ] Tích hợp, kiểm tra và hướng dẫn triển khai.
+
+## Bổ sung 30/11/2026 — Dự đoán thu hoạch trong trang mùa vụ
+- [x] Giữ nguyên menu, bố cục và CSS; đưa khối dự đoán vào panel tiến độ mùa vụ hiện có.
+- [x] Gọi dự báo nền trong worker để không chặn render trang.
+- [x] Lấy đặc trưng ngày từ telemetry MongoDB và chu kỳ đã chọn; không tự lấp số đo thiếu.
+- [x] Xuất mô hình Ridge dạng JSON, không nạp artifact pickle khi chạy app.
+- [x] Hiển thị trạng thái ML/GDD/thiếu dữ liệu và nhãn nguồn mô phỏng.
+- [ ] Huấn luyện lại bằng ngày thu hoạch thực của SMIOT, rồi đánh giá tách theo từng chu kỳ trước khi tin dùng ngoài demo.
+- [ ] Chưa triển khai thay đổi dự đoán này lên EC2.
+
+## Bổ sung 30/11/2026 — Bộ dữ liệu mô phỏng để xem dự báo chạy end-to-end
+- [x] Tạo script seed một lô demo riêng và telemetry synthetic theo giờ, không đụng dữ liệu farm đang có.
+- [x] Gắn nhãn mô phỏng trên lô và từng mẫu; lọc đúng `prediction_demo_id`/node để không trộn telemetry của farm.
+- [x] Ghi 732 mẫu synthetic vào MongoDB `smiot` trên EC2; local `.env` trỏ Atlas và gặp lỗi SSL nên seed được thực thi trên EC2 bằng `/etc/smiot/app.env`.
+- [x] Đưa predictor và UI mùa vụ lên EC2; gọi predictor trên dữ liệu MongoDB cho kết quả `ml`, 30 ngày đủ mẫu, độ phủ 100%.
+- [ ] Mở trang mùa vụ bằng trình duyệt và kiểm tra trực quan lô demo trên web.
+- [ ] Thu ngày thu hoạch thật của nhiều lô trước khi huấn luyện/đánh giá mô hình thực tế.
+
+## Đính chính nguồn dữ liệu 30/11/2026 — Greenhouse A
+- [x] Đổi lô dự báo từ Node 99 seed riêng sang telemetry MongoDB của Greenhouse A Node 1 + Node 2; không chèn thêm telemetry.
+- [x] Sửa bộ đếm ngày đủ mẫu để dùng đúng cờ `complete` sau khi pipeline gộp ngày.
+- [x] Deploy EC2 và xác minh live: Node 1 28,6 °C, Node 2 28,7 °C; predictor trả `ml`, coverage 90%, `/healthz` app/MongoDB/MQTT `ok` lúc 13:44 UTC.
+- [ ] Kiểm tra trực quan sau đăng nhập; thu nhãn thu hoạch thật và hiệu chuẩn mô hình trước khi coi kết quả là dự báo nông học.
+- Lịch sử Node 99 vẫn còn trong MongoDB, nhưng không được chọn làm nguồn cho lô Greenhouse A.
+
+## Cập nhật địa chỉ truy cập 30/11/2026
+- [x] Đổi Elastic IP của EC2 SMIOT sang `13.236.142.130`; IP cũ `13.238.30.218` đã được giải phóng sau khi kiểm tra IP mới.
+- [x] Cập nhật hostname `13-236-142-130.sslip.io`, Nginx, chứng chỉ Let's Encrypt và `SMIOT_PUBLIC_BASE_URL`.
+- [x] Kiểm tra URL HTTPS: `/healthz` trả app/MongoDB/MQTT `ok`, trang gốc HTTP 200; chứng chỉ hợp lệ đến 28/02/2027.
+- Backup Nginx: `/var/backups/smiot/nginx-smiot-before-ip-switch-20261130`; backup env: `/var/backups/smiot/app-env-before-ip-switch-20261130`.

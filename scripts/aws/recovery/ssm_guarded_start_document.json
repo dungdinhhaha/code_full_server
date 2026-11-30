@@ -1,0 +1,28 @@
+{
+  "schemaVersion": "2.2",
+  "description": "Guarded SMIOT application recovery; snapshots outage evidence and queues read-only AI investigation after verified start.",
+  "parameters": {
+    "IncidentId": {
+      "type": "String",
+      "description": "Datadog workflow execution identifier for deduplication.",
+      "default": "manual",
+      "allowedPattern": "^[A-Za-z0-9._:-]{1,100}$"
+    },
+    "DryRun": {
+      "type": "String",
+      "description": "false permits one guarded start; true checks only.",
+      "default": "true",
+      "allowedValues": ["true", "false"]
+    }
+  },
+  "mainSteps": [{
+    "name": "guardedStart",
+    "action": "aws:runShellScript",
+    "timeoutSeconds": 240,
+    "inputs": {
+      "runCommand": [
+        "#!/usr/bin/env bash\nset -uo pipefail\nincident_id='{{ IncidentId }}'\ndry_run='{{ DryRun }}'\nif [[ ! \"$incident_id\" =~ ^[A-Za-z0-9._:-]{1,100}$ ]] || [[ \"$dry_run\" != true && \"$dry_run\" != false ]]; then exit 2; fi\nkey=$(printf '%s' \"$incident_id\" | sha256sum | cut -c1-24)\ninstall -d -m 0750 /var/lib/smiot/recovery/results\nresult_file=/var/lib/smiot/recovery/results/$key.jsonl\npython3 -B /opt/smiot/scripts/aws/recovery/smiot_recover.py --incident-id \"$incident_id\" --dry-run \"$dry_run\" > \"$result_file\" 2>&1\ncode=$?\nchmod 0640 \"$result_file\"\nif [[ $code -eq 0 && $dry_run == false ]] && grep -q '\"status\":\"recovered\"' \"$result_file\"; then\n  systemd-run --quiet --collect --unit=\"smiot-agentic-w3-$key\" --working-directory=/opt/smiot --property=TimeoutStartSec=600 /opt/smiot/.venv/bin/python -m agent.live_recovery --result-file \"$result_file\" >/dev/null 2>&1 || true\nfi\ncat \"$result_file\"\nexit $code"
+      ]
+    }
+  }]
+}

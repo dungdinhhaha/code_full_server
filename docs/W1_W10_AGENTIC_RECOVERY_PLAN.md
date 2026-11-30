@@ -1,0 +1,46 @@
+# Kế hoạch phục hồi tự động W1–W10
+
+Giữ W3 làm mẫu đã diễn tập trên EC2. Với chín ca còn lại, ưu tiên bổ sung backend, agent, script mô phỏng và hồ sơ web. Tận dụng monitor, workflow và callback hiện tại của Datadog. Chỉ sửa JSON/Terraform cho ca đã kiểm tra và xác định callback thiếu trường bắt buộc hoặc không chạy được theo luồng mong muốn.
+
+Mỗi ca cần chứng minh một chuỗi hoàn chỉnh: phát hiện → chụp dữ liệu trước sửa → agent chẩn đoán và chọn cách sửa → backend thực thi → đọc lại kết quả → ghi hồ sơ. Thiết bị hoặc phụ thuộc chưa có môi trường thử riêng sẽ dùng script mô phỏng có trạng thái và mã lượt chạy. Hồ sơ phải ghi rõ nguồn mô phỏng.
+
+## Ai làm gì và sửa code ở đâu
+
+| Thành phần | Trách nhiệm | Code dự kiến |
+|---|---|---|
+| AI agent | Đọc bằng chứng, xác định nguyên nhân, mô tả hậu quả, chỉ ra dữ liệu thiếu và chọn một hành động phù hợp. Mỗi kết luận dẫn tới ID bản ghi, số đo hoặc log. | Tái dùng `agent/live_case.py`, `agent/case_hunt.py` và báo cáo W3. Thêm bộ điều tra theo từng W và đầu ra có cấu trúc gồm nguyên nhân, bằng chứng, tác động, hành động đề xuất và thông tin còn thiếu. |
+| Backend SMIOT | Nhận callback, ghép đúng sự cố, giao việc nền, kiểm điều kiện của hành động, chạy handler và đọc lại kết quả. Backend quyết định khi nào được ghi đã phục hồi. | Mở rộng callback trong `main.py` và chuẩn hóa qua `service/datadog_notifications.py`. Tái dùng `service/incident_lifecycle.py`, `service/scenario_recovery.py`, `service/mqtt.py` và verifier riêng của ca khi có. |
+| Simulator | Tạo tín hiệu lỗi, giữ lỗi đến khi nhận hành động sửa, phát ACK và dữ liệu sau sửa. | Tái dùng `service/demo_mode.py`, `service/scenario_catalog.py` và các script diễn tập. Thêm fixture hoặc script khi tình huống hiện tại thiếu bước quan sát hay bước sửa. |
+| Web | Hiển thị nguyên nhân, hậu quả, hành động và bằng chứng trước–sau của đúng hồ sơ. Tách trạng thái điều tra khỏi trạng thái phục hồi. | Mở phần báo cáo trong `agent/web_live.py` và `pages/incident.py` cho các loại sự cố ngoài W3. Hiển thị nguồn, thời điểm và liên kết monitor/run đã đối chiếu. |
+| Datadog | Phát hiện, kích hoạt workflow hiện tại, chuyển thông báo về app và cung cấp metric/log/trace cho agent đọc. | Đọc lại cấu hình live và so với `infra/datadog-workflows/specs/` cùng Terraform monitor. Mặc định không có thay đổi Datadog. |
+
+## Nối Datadog với agent bằng callback hiện có
+
+1. Đọc callback thực tế của từng workflow ở đúng tổ chức Datadog. Endpoint `POST /api/integrations/datadog/notification` đã xác thực và lưu thông báo. Tận dụng `workflow_id` và `workflow_run_id` để nhận diện W và khử trùng lần chạy. Dùng danh sách workflow ID cho phép ở backend. Phân biệt số W với số Ca trên web, ví dụ W4 là Ca 1.
+2. Ghép bằng `incident_id` nếu có. Nếu thiếu, đối chiếu bản ghi app theo loại sự cố, farm/node/thiết bị, thời gian và `scenario_run_id` hoặc `command_id` khi liên quan. Tín hiệu toàn hệ thống phải được nhận diện rõ. Hai hồ sơ cùng khớp hoặc thiếu phạm vi thì ghi “Chưa ghép được”, giữ báo cáo để xem và dừng thao tác sửa.
+3. Callback lưu sự kiện và trả phản hồi nhanh. Worker lấy việc đã lưu, khóa theo sự cố và đối tượng sửa, rồi lưu snapshot trước thao tác. Nếu nhận callback trùng hoặc worker chạy lại, đọc trạng thái hành động đã ghi trước khi thử tiếp. Thông báo monitor hồi phục chỉ kích hoạt kiểm tra lại.
+4. Agent chọn hành động dựa trên snapshot. Handler kiểm lại trạng thái hiện tại, quyền theo ca, phạm vi và số lần thử. Báo cáo ghi riêng đề xuất của AI, quyết định của backend, thao tác thực tế và kết quả xác minh.
+5. W3 giữ đường SSM chạy ngoài app. W5 cần phương án chạy kiểm tra từ EC2 và lưu bằng chứng tạm trên đĩa khi MongoDB mất kết nối. Bản diễn tập W5 đầu tiên chỉ gây lỗi consumer thử nghiệm, với app và MongoDB vẫn chạy để kiểm luồng callback hiện tại.
+
+## Kế hoạch từng W
+
+| Ca | AI agent thu thập gì và chẩn đoán gì | Backend và script cần thêm | Datadog |
+|---|---|---|---|
+| **W1 · PLC ngắt an toàn** | Đọc tín hiệu trip, áp suất/lưu lượng, lệnh SAFE_STOP, ACK và trạng thái bơm/van sau lệnh. Phân biệt vượt ngưỡng trên thiết bị mô phỏng với thiếu phản hồi. | Tái dùng ca A1 và ledger PLC ảo. Nếu xác nhận lỗi thuộc profile mô phỏng, handler đưa đúng profile về bình thường. Đọc lại mẫu ổn định, bơm OFF và van đóng. Ghi riêng trạng thái chờ cho phép vận hành lại. | Giữ monitor và workflow hiện tại. Kiểm callback có ghép được với sự kiện trip của đúng farm. |
+| **W2 · Cảm biến đứng số** | Đọc mẫu liên tiếp, sequence, heartbeat và node đối chứng. Phân biệt đứng giá trị với mất bản tin. | Greenhouse J dùng đường recover/verify trong `main.py`. Nối agent vào hồ sơ có stop ACK, profile ACK và ba mẫu mới có biến thiên. Workflow J hiện hành vẫn là bên phát lệnh duy nhất trong đợt đầu. Với W2 thường, chỉ mở handler đổi profile khi node mô phỏng có hợp đồng ACK và verifier tương đương. | Giữ cả W2 thường và workflow riêng Greenhouse J. Lấy bằng chứng từ lần chạy và bản ghi recover/verify sẵn có. |
+| **W3 · App dừng** | Dùng snapshot systemd, journal, CPU/RAM/đĩa và phụ thuộc để giải thích nguyên nhân, khoảng gián đoạn và dữ liệu còn thiếu. | Giữ SSM guard, `agent/live_recovery.py` và đối chiếu sequence hiện tại. Kiểm hồi quy HTTP 200, mẫu MongoDB mới và thời lượng trên web. | Giữ monitor, workflow và SSM document đang chạy. |
+| **W4 · Báo offline sai** | So tuổi mẫu MongoDB, trạng thái tính từ telemetry và trạng thái UI cùng node. | Dùng ca D2 tạo lệch trạng thái. Tái dùng `service/telemetry_health.py` để tính lại trạng thái từ dữ liệu mới và làm mới nơi UI đọc. Xác minh API/UI online và ledger không phát sinh restart. | Giữ nhánh từ chối restart và callback hiện tại. |
+| **W5 · MongoDB/MQTT suy giảm** | Probe MongoDB và MQTT độc lập. Kiểm consumer nhận và ghi dữ liệu, phân biệt lỗi phụ thuộc với consumer treo. | Tạo consumer thử riêng và bản tin canary có ID, topic, dữ liệu thử riêng. Nếu hai phụ thuộc khỏe và consumer thử treo, tự nối lại đúng consumer. Kiểm ID canary xuất hiện đúng một lần trong MongoDB. Nếu monitor hiện tại không bắt được lỗi consumer, dùng đường API trigger sẵn có cho lượt tích hợp và ghi rõ nguồn kích hoạt. | Kiểm monitor hiện tại có tín hiệu ingest đủ để kích hoạt W5 hay không. Chỉ thêm tín hiệu/monitor nếu cần chứng minh kích hoạt từ monitor mà cấu hình hiện tại không làm được. |
+| **W6 · Detector treo** | Đọc heartbeat, tuổi mẫu đầu vào và thời điểm đánh giá xong gần nhất, theo farm. | Dùng ca H4 làm treo một tác vụ. Thêm handler đánh giá lại đúng farm qua scheduler hiện có. Cần ID đánh giá mới và heartbeat mới trước khi xác minh. | Giữ monitor heartbeat. Đối chiếu farm từ lần chạy để tránh tác động sang farm khác. |
+| **W7 · Độ ẩm đất bất thường** | Kiểm mẫu mới của từng node, xu hướng, ngưỡng, lưu lượng, lệnh tưới và bằng chứng lỗi nguồn đo. | Chặn lịch khi vùng quá ẩm hoặc nghi rò. Cho khóa van có đọc lại. Tự sửa profile khi xác định lỗi trên node mô phỏng. Đề xuất tưới khi vùng khô theo mẫu hợp lệ. | Tận dụng callback tư vấn. Xem chi tiết [kế hoạch W7](W7_AGENTIC_IMPLEMENTATION_PLAN.md). |
+| **W8 · VPD/EC bất thường** | Đối chiếu timestamp nguồn nhiệt, ẩm và EC với đầu vào đã dùng để tính chỉ số. | Viết fixture dùng mẫu cũ cho một lượt đánh giá. Handler nạp mẫu đồng bộ và tính lại bằng logic backend. Xác minh chỉ số và nguồn timestamp của kết quả mới. Nếu dữ liệu mới vẫn vượt ngưỡng, giữ cảnh báo. | Giữ workflow hiện tại. Kiểm cảnh báo freshness hoặc VPD/EC nào thực sự kích hoạt lượt diễn tập. |
+| **W9 · Thiết bị thiếu ACK** | Đọc deadline, ACK đến muộn và trạng thái đầu ra. So đúng command, farm, thiết bị và kênh. | Dùng ca A4 trì hoãn ACK. Tái dùng bộ ghép ACK của MQTT. Nếu ACK và đọc lại khớp, cập nhật ledger và xác minh đầu ra; nếu không khớp, giữ hồ sơ mở. | Giữ monitor No-ACK. Monitor về OK là tín hiệu bổ sung cho bằng chứng đọc lại. |
+| **W10 · AI provider lỗi** | Đọc timeout, lỗi provider, sai định dạng đầu ra và trạng thái fallback. | Dùng provider thử trả lỗi. Handler dựa vào kiểm tra xác định để chuyển fallback/HOLD, kể cả lúc provider mà agent dùng cũng lỗi. Xác minh fallback đã được dùng và chỉ mở lại provider sau probe hợp lệ. | Giữ monitor/provider workflow hiện tại. Kiểm callback có tới app ngay khi provider lỗi. |
+
+## Thứ tự triển khai và nghiệm thu
+
+1. Kiểm callback và trường nhận diện cho cả 10 W. Xây đường nhận việc, ghép hồ sơ và hiển thị trạng thái điều tra trước khi bật quyền sửa.
+2. Hoàn tất **W2 Greenhouse J và W5** để kiểm hai đường khác nhau: thiết bị ảo có ACK và phần mềm có canary. Sau đó làm **W4 → W6 → W9 → W10 → W1 → W7 → W8**. Kiểm hồi quy W3.
+3. Mỗi ca lưu một hồ sơ gồm nguồn phát hiện, mã sự cố và run, snapshot trước sửa, nguyên nhân được chọn, thao tác thực tế, kết quả đọc lại, giới hạn còn lại và thời lượng khi có đủ hai mốc. Ghi phân biệt giữa ca do monitor tự kích hoạt và ca chạy qua API trigger.
+4. Thử ba lỗi ghép/chạy lại trên đường chung: callback trùng, bằng chứng sai farm/thiết bị, và bằng chứng sau sửa đến muộn. Ghi kết quả từng W vào task, progress và activity log hiện có của dự án.
+5. Nếu cần sửa Datadog, chọn thay đổi nhỏ nhất sau khi kiểm callback live, thường là bổ sung trường thiếu trong payload hoặc nối thêm một monitor đã được chứng minh cần thiết. Sửa ca nào thì so cấu hình live và xem Terraform plan cho tài nguyên đó trước khi áp.
