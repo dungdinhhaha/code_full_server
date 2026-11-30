@@ -42,7 +42,7 @@ name, region, domain=sys.argv[1:]
 raw=subprocess.check_output(['aws','ssm','get-parameter','--name',name,'--with-decryption','--query','Parameter.Value','--output','text','--region',region],text=True)
 s=json.loads(raw)
 uri='mongodb://smiot_app:'+urllib.parse.quote_plus(s['MONGO_APP_PASSWORD'])+'@127.0.0.1:27017/smiot?authSource=admin&retryWrites=false'
-v={'APP_ENV':'production','MONGODB_URI':uri,'MONGODB_DATABASE':'smiot','MONGODB_TELEMETRY_COLLECTION':'telemetry','MONGODB_LIVE_INGEST_ENABLED':'true','DATADOG_METRICS_ENABLED':'true','DATADOG_APM_ENABLED':'true','DATADOG_LLMOBS_ENABLED':'true','DD_API_KEY':s['DD_API_KEY'],'DD_APP_KEY':s['DD_APP_KEY'],'DD_SITE':s['DD_SITE'],'DD_SERVICE':'smiot-smart-farm','DD_ENV':'production','DD_VERSION':'1.1.0','DD_AGENT_HOST':'127.0.0.1','DD_DOGSTATSD_PORT':'8125','DD_TRACE_AGENT_URL':'http://127.0.0.1:8126','GEMINI_API_KEY':s.get('GEMINI_API_KEY',''),'AI_ENABLED':s.get('AI_ENABLED','true'),'NICEGUI_STORAGE_SECRET':s['NICEGUI_STORAGE_SECRET'],'SMIOT_DEMO_MODE':'true','SMIOT_DEMO_INTERVAL_SECONDS':'30','WOKWI_CLI_TOKEN':s['WOKWI_CLI_TOKEN'],'WOKWI_CHANNEL':'greenhouse-a-7f38c2d1','WOKWI_MQTT_HOST':'broker.hivemq.com','WOKWI_MQTT_PORT':'1883','MQTT_HOST':'127.0.0.1','MQTT_PORT':'1883'}
+v={'APP_ENV':'production','MONGODB_URI':uri,'MONGODB_DATABASE':'smiot','MONGODB_TELEMETRY_COLLECTION':'telemetry','MONGODB_LIVE_INGEST_ENABLED':'true','SMIOT_OBSERVABILITY_MODE':'standalone','GEMINI_API_KEY':s.get('GEMINI_API_KEY',''),'AI_ENABLED':s.get('AI_ENABLED','true'),'NICEGUI_STORAGE_SECRET':s['NICEGUI_STORAGE_SECRET'],'SMIOT_DEMO_MODE':'true','SMIOT_DEMO_INTERVAL_SECONDS':'30','WOKWI_CLI_TOKEN':s['WOKWI_CLI_TOKEN'],'WOKWI_CHANNEL':'greenhouse-a-7f38c2d1','WOKWI_MQTT_HOST':'broker.hivemq.com','WOKWI_MQTT_PORT':'1883','MQTT_HOST':'127.0.0.1','MQTT_PORT':'1883'}
 def q(x): return '"'+str(x).replace('\\','\\\\').replace('"','\\"').replace('\n','\\n')+'"'
 with open('/etc/smiot/app.env','w',encoding='utf-8') as f:
  for k,x in v.items(): f.write(k+'='+q(x)+'\n')
@@ -78,8 +78,7 @@ setParameter:
 YAML
 systemctl enable --now mongod
 export MONGO_APP_PASSWORD=$(jq -r .MONGO_APP_PASSWORD /etc/smiot/secrets.json)
-export MONGO_DD_PASSWORD=$(jq -r .MONGO_DD_PASSWORD /etc/smiot/secrets.json)
-mongosh --quiet --eval 'const a=db.getSiblingDB("admin"); a.createUser({user:"smiot_app",pwd:process.env.MONGO_APP_PASSWORD,roles:[{role:"readWrite",db:"smiot"}]}); a.createUser({user:"datadog",pwd:process.env.MONGO_DD_PASSWORD,roles:[{role:"read",db:"admin"},{role:"read",db:"local"},{role:"clusterMonitor",db:"admin"},{role:"read",db:"smiot"}]});'
+mongosh --quiet --eval 'const a=db.getSiblingDB("admin"); a.createUser({user:"smiot_app",pwd:process.env.MONGO_APP_PASSWORD,roles:[{role:"readWrite",db:"smiot"}]});'
 cat >> /etc/mongod.conf <<'YAML'
 security:
   authorization: enabled
@@ -115,6 +114,8 @@ listener 1883 127.0.0.1
 allow_anonymous true
 persistence true
 persistence_location /var/lib/mosquitto/
+autosave_interval 30
+max_queued_messages 10000
 CONF
 systemctl enable --now mosquitto
 cat > /etc/nginx/sites-available/smiot <<NGINX
@@ -144,7 +145,7 @@ certbot --nginx --non-interactive --agree-tos --register-unsafely-without-email 
 cat > /etc/systemd/system/smiot.service <<'UNIT'
 [Unit]
 Description=SMIOT Smart Farm application
-After=network-online.target mongod.service mosquitto.service datadog-agent.service
+After=network-online.target mongod.service mosquitto.service
 Wants=network-online.target
 [Service]
 Type=simple
@@ -162,57 +163,7 @@ ReadWritePaths=/opt/smiot/logs /opt/smiot/.nicegui
 [Install]
 WantedBy=multi-user.target
 UNIT
-# Standard MongoDB integration with a dedicated read-only user; DBM is billed separately.
-source /etc/smiot/app.env
-curl -fsSL https://s3.amazonaws.com/dd-agent/scripts/install_script_agent7.sh -o /tmp/dd-install.sh
-DD_API_KEY="$DD_API_KEY" DD_SITE="$DD_SITE" bash /tmp/dd-install.sh
-DD_DB_PASS=$(jq -r .MONGO_DD_PASSWORD /etc/smiot/secrets.json)
-cat > /etc/datadog-agent/conf.d/mongo.d/conf.yaml <<MONGO
-init_config:
-instances:
- - hosts: ["127.0.0.1:27017"]
-   username: datadog
-   password: "${DD_DB_PASS}"
-   options: {authSource: admin}
-    dbm: false
-   cluster_name: smiot-community
-   additional_metrics: ["metrics.commands", "tcmalloc", "top", "collection"]
-   collections_indexes_stats: true
-   database_autodiscovery: {enabled: true}
-MONGO
-chmod 640 /etc/datadog-agent/conf.d/mongo.d/conf.yaml
-chown root:dd-agent /etc/datadog-agent/conf.d/mongo.d/conf.yaml
-sed -i 's/^# logs_enabled: false/logs_enabled: true/' /etc/datadog-agent/datadog.yaml
-cat >> /etc/datadog-agent/datadog.yaml <<'DDCFG'
-apm_config:
-  enabled: true
-  receiver_port: 8126
-dogstatsd_port: 8125
-tags:
- - env:production
- - project:smiot
- - database:mongodb-community
-DDCFG
-mkdir -p /etc/datadog-agent/conf.d/smiot.d
-install -d -o dd-agent -g smiot -m 2750 /opt/smiot/logs/recovery
-cat > /etc/datadog-agent/conf.d/smiot.d/conf.yaml <<'DDLOG'
-logs:
-  - type: file
-    path: /opt/smiot/logs/*.log
-    service: smiot-smart-farm
-    source: python
-  - type: file
-    path: /opt/smiot/logs/recovery/*.jsonl
-    service: smiot-smart-farm
-    source: smiot-recovery
-    tags:
-      - env:production
-      - project:smiot
-DDLOG
-chmod 640 /etc/datadog-agent/conf.d/smiot.d/conf.yaml
-chown root:dd-agent /etc/datadog-agent/conf.d/smiot.d/conf.yaml
-usermod -a -G smiot dd-agent || true
-systemctl enable --now datadog-agent
+# Standalone monitoring is installed by deploy/local_recovery/install.sh.
 systemctl daemon-reload
 systemctl enable --now smiot
 # Nightly compressed MongoDB backup to the encrypted S3 bucket; object lifecycle is 35 days.
@@ -321,7 +272,7 @@ User=smiot
 Group=smiot
 WorkingDirectory=/opt/smiot
 EnvironmentFile=/etc/smiot/app.env
-ExecStart=/opt/smiot/.venv/bin/python -X utf8 /opt/smiot/scripts/wokwi_datadog_bridge.py
+ExecStart=/opt/smiot/.venv/bin/python -X utf8 /opt/smiot/scripts/wokwi_mqtt_bridge.py
 Restart=on-failure
 RestartSec=5
 [Install]
@@ -329,25 +280,6 @@ WantedBy=multi-user.target
 UNIT
 systemctl daemon-reload
 systemctl enable --now wokwi-bridge
-# Expose real systemd unit state/restart counters to Datadog for server-level
-# diagnosis. Keep this after creating the bridge unit so the check can resolve
-# every configured service on first start.
-mkdir -p /etc/datadog-agent/conf.d/systemd.d
-cat > /etc/datadog-agent/conf.d/systemd.d/conf.yaml <<'DDSYSTEMD'
-init_config:
-instances:
-  - unit_names:
-      - smiot.service
-      - mongod.service
-      - mosquitto.service
-      - nginx.service
-      - wokwi-bridge.service
-      - datadog-agent.service
-DDSYSTEMD
-chmod 640 /etc/datadog-agent/conf.d/systemd.d/conf.yaml
-chown root:dd-agent /etc/datadog-agent/conf.d/systemd.d/conf.yaml
-datadog-agent configcheck
-systemctl restart datadog-agent
 # Wokwi CI minutes are quota-limited; the Wokwi cloud run starts only on demand.
 curl -fsSL https://wokwi.com/ci/install.sh | sh || true
 WOKWI_BIN=$(command -v wokwi-cli || true)

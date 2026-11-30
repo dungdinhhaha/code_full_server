@@ -453,7 +453,7 @@ THEME_CSS += """
 .sm-scroll-x { width: 100%; overflow-x: auto; -webkit-overflow-scrolling: touch; }
 .sm-source { font-size: 12px; color: var(--sm-ink-3); margin-top: 6px; }
 
-/* Vai nguon du lieu: tim = Datadog (doc qua API, chi doc), xanh = MongoDB */
+/* Vai nguon du lieu: tim = bộ giám sát SMIOT (doc qua API, chi doc), xanh = MongoDB */
 .sm-stat-v.text { font-size: 15px; line-height: 1.3; white-space: normal; overflow-wrap: anywhere; }
 .sm-code { font-family: ui-monospace, SFMono-Regular, Consolas, monospace; font-size: 12px; color: var(--sm-ink-3); overflow-wrap: anywhere; word-break: break-all; }
 .dd-panel { border-left: 3px solid var(--sm-dd) !important; }
@@ -472,11 +472,11 @@ THEME_CSS += """
 .dd-case.on { background: #F4EFFA; }
 .dd-case-btn { appearance: none; border: 0; background: transparent; padding: 0; text-align: left; font: inherit; cursor: pointer; color: var(--sm-ink); font-weight: 600; font-size: 13px; line-height: 1.35; }
 .sm-phase { background: var(--sm-surface); border: 1px solid var(--sm-net-soft); border-left: 3px solid var(--sm-vine); border-radius: var(--sm-r-l); padding: 14px 16px; width: 100%; min-width: 0; }
-.sm-phase.datadog { border-left-color: var(--sm-dd); }
+.sm-phase.local { border-left-color: var(--sm-dd); }
 .sm-phase.mixed { border-left-color: var(--sm-dd); border-right: 3px solid var(--sm-vine); }
 .sm-phase-head { display: flex; align-items: center; gap: 10px; flex-wrap: wrap; margin-bottom: 12px; padding-bottom: 10px; border-bottom: 1px solid var(--sm-net-soft); }
 .sm-phase-no { width: 26px; height: 26px; border-radius: 4px; background: var(--sm-vine); color: #fff; font-weight: 700; font-size: 13px; display: flex; align-items: center; justify-content: center; }
-.sm-phase.datadog .sm-phase-no, .sm-phase.mixed .sm-phase-no { background: var(--sm-dd); }
+.sm-phase.local .sm-phase-no, .sm-phase.mixed .sm-phase-no { background: var(--sm-dd); }
 .sm-phase-no.missing { background: var(--sm-none); }
 .sm-phase-src { font-size: 12px; color: var(--sm-ink-3); margin-left: auto; }
 .sm-phase-body { display: flex; flex-direction: column; gap: 12px; min-width: 0; }

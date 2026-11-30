@@ -169,7 +169,7 @@ _REFUSED = {"rejected", "failed"}
 
 def command_steps(status: str | None, *, sent_at: Any = None, acked_at: Any = None,
                   verified_at: Any = None, verify_hint: str | None = None,
-                  reason: str | None = None) -> list[dict]:
+                  reason: str | None = None, ack_label: str = "Thiết bị đã ACK") -> list[dict]:
     """Map a command status to the three proof steps.
 
     Sent, ACK and verified are different facts. ACK never implies verified;
@@ -177,7 +177,7 @@ def command_steps(status: str | None, *, sent_at: Any = None, acked_at: Any = No
     """
     status = str(status or "").strip().lower()
     sent = {"label": "Đã gửi lệnh", "state": "none", "detail": None}
-    ack = {"label": "Thiết bị đã ACK", "state": "none", "detail": None}
+    ack = {"label": ack_label, "state": "none", "detail": None}
     ver = {"label": "Kết quả đã xác minh", "state": "none", "detail": None}
     if not status:
         sent["detail"] = "Chưa có lệnh nào"
@@ -221,7 +221,7 @@ def facts(items: Iterable[tuple[str, Any]]) -> ui.element:
 
 
 def ext_link(text: str, url: str) -> ui.element:
-    """Link that opens an outside tool (Datadog) in a new tab."""
+    """Link that opens an outside tool (bộ giám sát SMIOT) in a new tab."""
     return ui.link(text, url, new_tab=True).classes("sm-link sm-ext")
 
 
@@ -318,13 +318,13 @@ def file_step(number: int, title: str, *, has_evidence: bool, note: str | None =
     return body
 
 
-def phase_block(number: int, title: str, owner: str = "datadog", *, note: str | None = None,
+def phase_block(number: int, title: str, owner: str = "local", *, note: str | None = None,
                 has_evidence: bool = True) -> ui.element:
-    """Mot pha cua ho so (Phat hien / Dieu tra / Phan ung). owner: datadog | mongo | mixed.
+    """Mot pha cua ho so (Phat hien / Dieu tra / Phan ung). owner: local | mongo | mixed.
 
-    Vien trai theo vai: tim = Datadog, xanh = MongoDB. Tra ve phan than de dien bang ``with``.
+    Vien trai theo vai: tim = bộ giám sát SMIOT, xanh = MongoDB. Tra ve phan than de dien bang ``with``.
     """
-    owner = owner if owner in {"datadog", "mongo", "mixed"} else "mongo"
+    owner = owner if owner in {"local", "mongo", "mixed"} else "mongo"
     with ui.element("section").classes(f"sm-phase {owner}"):
         with ui.element("div").classes("sm-phase-head"):
             ui.label(str(number)).classes("sm-phase-no" + ("" if has_evidence else " missing"))
@@ -335,29 +335,31 @@ def phase_block(number: int, title: str, owner: str = "datadog", *, note: str | 
     return body
 
 
-# Thong diep trung thuc cho moi loi doc Datadog: reason -> (tieu de, chi tiet, nhan nut, kieu state_panel).
+# Thong diep trung thuc cho moi loi doc bộ giám sát SMIOT: reason -> (tieu de, chi tiet, nhan nut, kieu state_panel).
 DD_STATES: dict[str, tuple[str, str, str | None, str]] = {
-    "keys_missing": ("Máy chủ này chưa cấu hình khóa đọc Datadog",
-                     "Số liệu Datadog không hiển thị trong ứng dụng. Bạn vẫn mở được trên Datadog.",
-                     "Mở trên Datadog", "stale"),
-    "monitor_not_found": ("Monitor không có trong tổ chức Datadog đang dùng",
-                          "ID monitor của hồ sơ này thuộc tổ chức Datadog cũ. Hồ sơ giữ nguyên, chỉ không đọc lại được.",
+    "keys_missing": ("Bộ giám sát nội bộ chưa sẵn sàng",
+                     "Kiểm tra dịch vụ giám sát và kết nối MongoDB.",
+                     "Thử lại", "stale"),
+    "monitor_not_found": ("Chưa có kết quả giám sát nội bộ",
+                          "Chưa có bản ghi kiểm tra nội bộ khớp hồ sơ này.",
                           "Monitor hiện hành của ca", "stale"),
-    "http_403": ("Khóa đọc Datadog không đủ quyền cho mục này",
-                 "Các mục khác vẫn đọc bình thường.", "Mở trên Datadog", "stale"),
-    "timeout": ("Chưa đọc được Datadog (hết thời gian chờ)",
+    "http_403": ("Chưa được phép đọc mục này",
+                 "Các mục khác vẫn đọc bình thường.", "Thử lại", "stale"),
+    "timeout": ("Chưa đọc được bộ giám sát SMIOT (hết thời gian chờ)",
                 "Thử lại sau 15 giây.", "Thử lại", "error"),
-    "network": ("Chưa đọc được Datadog (lỗi mạng)", "Thử lại sau 15 giây.", "Thử lại", "error"),
-    "no_points": ("Datadog không có điểm metric trong khung giờ này",
-                  "Mở Metrics Explorer đúng khung giờ để kiểm tra.", "Mở Metrics Explorer", "empty"),
-    "not_recorded": ("Hồ sơ này chưa ghi monitor, workflow hoặc trace_id",
-                     "Không có gì để đọc từ Datadog cho hồ sơ này.", None, "empty"),
+    "network": ("Chưa đọc được bộ giám sát SMIOT (lỗi mạng)", "Thử lại sau 15 giây.", "Thử lại", "error"),
+    "no_points": ("Chưa có mẫu metric trong khung giờ này",
+                  "Chưa có bản ghi đo trong khoảng thời gian của sự cố.", "Thử lại", "empty"),
+    "not_recorded": ("Hồ sơ này chưa có nhật ký điều tra",
+                     "Bộ giám sát sẽ hiển thị bằng chứng khi có bản ghi khớp mã sự cố.", None, "empty"),
 }
 
 
 def dd_reason(reason: Any) -> str:
-    """Chuan hoa reason cua datadog_reader ve khoa trong DD_STATES."""
+    """Chuan hoa reason cua local_reader ve khoa trong DD_STATES."""
     word = str(reason or "").strip()
+    if word in {"no_recorded_local_samples", "invalid_node_id"}:
+        return "no_points"
     if word in DD_STATES:
         return word
     if word in {"monitor_id_missing", "id_missing"}:
@@ -370,14 +372,14 @@ def dd_reason(reason: Any) -> str:
 
 
 def dd_state(reason: Any) -> tuple[str, str, str | None]:
-    """(tieu de, chi tiet, nhan nut) cho mot reason loi/rong cua Datadog."""
+    """(tieu de, chi tiet, nhan nut) cho mot reason loi/rong cua bộ giám sát SMIOT."""
     title, detail, action, _kind = DD_STATES[dd_reason(reason)]
     return title, detail, action
 
 
 def dd_state_panel(reason: Any, *, on_action: Callable[[], Any] | None = None,
                    action_label: str | None = None) -> ui.element:
-    """state_panel theo bang thong diep Datadog. Nut chi hien khi co ham xu ly."""
+    """state_panel theo bang thong diep bộ giám sát SMIOT. Nut chi hien khi co ham xu ly."""
     title, detail, label, kind = DD_STATES[dd_reason(reason)]
     return state_panel(kind, title, detail, action_label=(action_label or label) if on_action else None,
                        on_action=on_action)

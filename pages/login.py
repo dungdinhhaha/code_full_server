@@ -16,7 +16,7 @@ body { margin:0; overflow:hidden; }
 }
 .login-bg-img {
     position:relative; min-height:100%;
-    background:url('/static/login_bg.jpg') center/cover no-repeat;
+    background:url('/static/uth-campus.jpg') center/cover no-repeat;
 }
 .login-bg-img::after { content:''; position:absolute; inset:0; background:rgba(20,59,43,.28); }
 .login-side {
@@ -25,7 +25,7 @@ body { margin:0; overflow:hidden; }
 }
 .login-card { box-shadow:none !important; background:transparent !important; padding:0 !important; width:100%; gap:0; }
 .login-header { display:flex; flex-direction:column; align-items:flex-start; gap:0; margin-bottom:26px; }
-.logo-glow { width:52px; height:52px; border-radius:12px; object-fit:contain; }
+.logo-glow { width:138px; height:58px; border-radius:12px; object-fit:contain; }
 .title { margin-top:18px; font-family:var(--sm-display); font-weight:700; font-size:30px; line-height:1.1; letter-spacing:.04em; color:var(--sm-ink); }
 .subtitle { margin-top:10px; color:var(--sm-ink-2); font-size:15px; line-height:1.5; max-width:34ch; }
 .input-box { width:100%; margin-top:14px; }
@@ -66,7 +66,7 @@ def login_page():
         ui.navigate.to('/')
         return
 
-    ui.add_head_html(f"<style>{GLOBAL_CSS}</style>")
+    ui.add_head_html(f"<style>{GLOBAL_CSS}</style><link rel='icon' href='/static/uth-logo.png'>")
 
     with ui.element('div').classes('login-page'):
         # Nền ảnh gốc sắc nét
@@ -74,8 +74,8 @@ def login_page():
 
         with ui.element('div').classes('login-side'), ui.card().classes('login-card'):
             with ui.column().classes('login-header'):
-                ui.image('/static/logo.png').classes('logo-glow')
-                ui.label('SMIOT').classes('title')
+                ui.image('/static/uth-logo.png').classes('logo-glow').props('alt=UTH')
+                ui.label('UTH · SMIOT').classes('title')
                 ui.label('Quan sát, điều khiển và phục hồi 10 nhà màng dưa lưới.').classes('subtitle')
 
             username = ui.input('Tên đăng nhập').props('outlined autocomplete=username').classes('custom-input input-box')

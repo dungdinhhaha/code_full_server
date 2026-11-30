@@ -1,83 +1,73 @@
-# SMIOT Smart Farm
+# SMIOT — Trung tâm vận hành nhà màng UTH
 
-Hệ thống giám sát nhà kính IoT thông minh — phát hiện sự cố tự động, phản ứng end-to-end và ghi nhận bất biến.
+Ứng dụng quan sát 10 nhà màng dưa lưới, điều khiển thiết bị mô phỏng, quản lý mùa vụ và điều tra/phục hồi sự cố. Số liệu giao diện lấy từ MongoDB và trạng thái dịch vụ; thiết bị trong dự án là mô phỏng.
 
-## Kiến trúc
+## Kiến trúc hiện tại
+
+Hướng triển khai từ 30/11/2026 là quan sát và phục hồi độc lập trên một EC2, không cần tài khoản hoặc khóa Datadog.
 
 | Thành phần | Vai trò |
 |---|---|
-| **NiceGUI** | Web app — dashboard, quản lý sự cố, điều khiển thiết bị, mùa vụ |
-| **Datadog** | Monitor giám sát 24/7, Workflow xử lý tự động, Log + APM Trace điều tra |
-| **MongoDB** | Incident document, action_ledger append-only, telemetry, crop_cycles |
+| NiceGUI/Python | Giao diện, API, phân quyền và hồ sơ sự cố |
+| MongoDB | Telemetry, mùa vụ, quyết định, lệnh/ACK và bằng chứng |
+| Mosquitto | MQTT và lưu phiên/QoS 1 trong giới hạn hàng đợi |
+| Bộ thu độc lập | Ghi dữ liệu thiết bị khi web app dừng |
+| Supervisor độc lập | Kiểm tra sức khỏe, tạo sự cố và gọi bộ phục hồi có guard |
+| AI agent | Phân tích nguyên nhân và tìm bằng chứng; hành động qua quy tắc backend |
 
-## Tính năng chính
+Supervisor và bộ thu phải là tiến trình riêng với app. Cả EC2 dừng thì các tiến trình này cũng dừng; không có bộ cứu máy nằm ngoài EC2 trong kiến trúc này.
 
-- Dashboard tổng quan 10 nhà kính, số đo real-time
-- Quản lý sự cố 3 pha: Phát hiện → Điều tra → Phản ứng
-- Tự động fix lỗi qua Datadog Workflow (false alarm, sensor hỏng, service down)
-- Điều khiển bơm, biến tần, lịch tưới từ xa qua PLC
-- Mùa vụ & truy xuất nguồn gốc (QR code)
-- Kết nối Datadog portal (monitor, workflow, log, LLM Observability)
+## Chạy local
 
-## Yêu cầu
+Cần Python 3.10 trở lên, MongoDB và Mosquitto đang chạy.
 
-- Python 3.10+
-- MongoDB (local hoặc remote)
-- Datadog Agent (trên server giám sát)
-- Datadog API/APP key
-
-## Cài đặt
-
-```bash
+```powershell
 git clone https://github.com/dungdinhhaha/code_full_server.git
 cd code_full_server
-pip install -r requirements.txt
+python -m venv .venv
+.\.venv\Scripts\Activate.ps1
+python -m pip install -r requirements.txt
+Copy-Item .env.example .env
 ```
 
-## Biến môi trường
+Chỉnh `.env` với địa chỉ MongoDB/MQTT của bạn và secret đăng nhập riêng. Không commit file này hoặc dùng mật khẩu production để demo local.
 
-Tạo file `.env` hoặc export:
-
+```dotenv
+MONGODB_URI=mongodb://127.0.0.1:27017
+MONGODB_DATABASE=smiot
+MQTT_HOST=127.0.0.1
+MQTT_PORT=1883
+SMIOT_OBSERVABILITY_MODE=standalone
 ```
-MONGODB_URI=mongodb://localhost:27017
-DD_API_KEY=<your-datadog-api-key>
-DD_APP_KEY=<your-datadog-app-key>
-DD_SITE=ap1.datadoghq.com
-```
 
-## Chạy
-
-```bash
+```powershell
 python main.py
 ```
 
-App chạy tại `http://localhost:8080`.
+Mở `http://localhost:8080`. Cấu hình tạo tài khoản và các giá trị bắt buộc khác xem `.env.example` và `service/auth.py`. Không có tài khoản/mật khẩu production trong README.
 
-## Cấu trúc thư mục
+## Kiểm tra và vận hành
 
-```
-main.py                 # Entry point — NiceGUI app
-pages/                  # Các trang UI (tab)
-components/             # UI components (cards, layout)
-service/                # Business logic, MongoDB, Datadog, AI
-scripts/                # Script tiện ích (demo scenario, seed data, probe)
-tests/                  # Test suite
-deploy/                 # Datadog terraform config
-infra/                  # Telemetry & workflow infra
-velxio/                 # Wokwi IoT node simulation
-docs/                   # Tài liệu nộp bài & use case
-outputs/                # Kết quả demo, submission
-```
+- `TASKS.md`: công việc và file từng nhánh sở hữu.
+- `PROGRESS.md`: phần đã làm, kiểm tra và giới hạn còn lại.
+- `PROCESS.md`: quy trình thay đổi và triển khai có sao lưu.
+- `ACTIVITY_LOG.md`: nhật ký thao tác.
+- `deploy/local_recovery/`: dịch vụ systemd và cấu hình bộ phục hồi.
+- `scripts/local_recovery/`: công cụ chạy và kiểm tra độc lập.
 
-## Tech Stack
+App có `/healthz`. Một lệnh đã ACK chưa đồng nghĩa với kết quả đã xác minh. Hồ sơ chỉ được đóng khi có bằng chứng sau hành động.
 
-- **Backend/Frontend**: NiceGUI (Python)
-- **Database**: MongoDB
-- **Observability**: Datadog (APM, Log, Monitor, Workflow, LLM Obs)
-- **IoT Simulation**: Wokwi ESP32
-- **Cloud**: AWS EC2
-- **Tracing**: ddtrace
+## Cấu trúc mã
 
-## License
+| Thư mục | Nội dung |
+|---|---|
+| `pages/`, `components/`, `static/` | Trang web, layout và ảnh UTH |
+| `service/` | MongoDB, MQTT, điều khiển, detector và supervisor |
+| `agent/` | Điều tra nguyên nhân, bằng chứng và đề xuất phục hồi |
+| `scripts/` | Công cụ vận hành, mô phỏng và diễn tập |
+| `deploy/` | Cấu hình triển khai |
+| `tests/` | Kiểm tra backend và logic an toàn |
+| `velxio/`, `wokwi/` | Mô phỏng thiết bị IoT |
+| `docs/`, `outputs/` | Tài liệu và kết quả theo từng thời điểm |
 
-MIT
+Các thư mục Terraform, tài liệu thi và bằng chứng Datadog cũ là lịch sử của dự án. Không chạy lại cấu hình cũ khi triển khai hướng độc lập.

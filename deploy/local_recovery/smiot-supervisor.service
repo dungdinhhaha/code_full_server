@@ -1,0 +1,26 @@
+[Unit]
+Description=SMIOT independent local monitoring and guarded app recovery
+After=network-online.target mongod.service mosquitto.service
+Wants=network-online.target
+
+[Service]
+Type=simple
+User=root
+Group=smiot
+WorkingDirectory=/opt/smiot
+EnvironmentFile=/etc/smiot/app.env
+Environment=SMIOT_PROCESS_ROLE=supervisor
+ExecStart=/opt/smiot/.venv/bin/python -m service.local_supervisor
+Restart=on-failure
+RestartSec=10
+StateDirectory=smiot/supervisor
+UMask=0027
+PrivateTmp=true
+ProtectHome=true
+NoNewPrivileges=true
+TimeoutStopSec=15
+StandardOutput=journal
+StandardError=journal
+
+[Install]
+WantedBy=multi-user.target

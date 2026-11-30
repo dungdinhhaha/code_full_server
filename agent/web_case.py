@@ -75,7 +75,8 @@ def _details(case: dict, items: list[str], out: dict | None) -> None:
 def render_case_phase(case_name: str, report: dict, incident_id: str, search_with_gpt: Callable | None,
                       saved: dict, database: Callable, user: str, number: int = 4,
                       footnote: str = "", case: dict | None = None,
-                      diagnose_cause: Callable | None = None, recovery_report: dict | None = None) -> None:
+                      diagnose_cause: Callable | None = None, recovery_report: dict | None = None,
+                      extra: Callable | None = None) -> None:
     """`search_with_gpt(case, items)`: chạy GPT; None nghĩa là chưa bật nên không gửi gì ra ngoài.
     `database()`: trả MongoDB để ghi liên kết bằng chứng. `saved`: kết quả GPT gần nhất theo ca."""
     case = case or case_hunt.load_case(case_name)  # có sẵn: dữ liệu vừa đọc trực tiếp
@@ -199,6 +200,8 @@ def render_case_phase(case_name: str, report: dict, incident_id: str, search_wit
                 if diagnose_cause is not None:
                     ui.button("Chẩn đoán lại" if cause_out else "Cho AI chẩn đoán nguyên nhân", icon="troubleshoot",
                              on_click=ask_cause).props("unelevated no-caps").classes("sm-btn")
+            if extra is not None:
+                extra()
             if footnote:
                 ui.label(footnote).classes("sm-source")
 

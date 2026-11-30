@@ -385,13 +385,10 @@ def add_incident_trace_evidence(incident_id: str, *, trace_id: str | None = None
 
 
 def current_trace_id() -> str | None:
-    """Trace id of the active Datadog span, or None when ddtrace is absent or no span is active."""
-    try:
-        from ddtrace import tracer  # noqa: WPS433 - optional dependency
-        trace_id = tracer.current_trace_id()
-    except Exception:
-        return None
-    return str(trace_id) if trace_id else None
+    """Return the active process-local trace identifier, if any."""
+    from service.observability import _current_span
+    span = _current_span.get()
+    return str(span.trace_id) if span else None
 
 
 def _attach_current_trace(incident_id: str) -> None:

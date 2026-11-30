@@ -18,10 +18,14 @@ from service.farm_registry import FARM_KEYS as FARMS
 def scheduler_start_tick():
     """Quét và kích hoạt lịch trình mới (bật bơm) cho tất cả các farm - Chạy mỗi 60s."""
     from service.auth import get_inverter_mode, auto_fail_missed_schedules
+    from service.w7_soil_agent import schedule_is_blocked
     
     # 1. Tự động quét và chuyển các lịch trình quá hạn (> 10 phút) sang failed
     for farm_key in FARMS:
         try:
+            if schedule_is_blocked(farm_key):
+                logger.warning(f"[W7] [{farm_key}] Lịch tưới đang bị khóa do cảnh báo độ ẩm; giữ lịch chờ xác minh.")
+                continue
             missed_ids = auto_fail_missed_schedules(farm_key)
             if missed_ids:
                 for sch_id, start_time, is_silent in missed_ids:
@@ -46,6 +50,9 @@ def scheduler_start_tick():
 
     for farm_key in FARMS:
         try:
+            if schedule_is_blocked(farm_key):
+                logger.warning(f"[W7] [{farm_key}] Bỏ qua phát lệnh lịch tưới vì đang có interlock.")
+                continue
             mode = get_inverter_mode(farm_key)
             pending = auth.get_pending_schedules(farm_key, current_date, current_time)
             

@@ -31,6 +31,8 @@ listener 1883 127.0.0.1
 allow_anonymous true
 persistence true
 persistence_location /var/lib/mosquitto/
+autosave_interval 30
+max_queued_messages 10000
 CONF
 systemctl enable --now mosquitto
 cat > /etc/nginx/sites-available/smiot <<NGINX
@@ -60,7 +62,7 @@ certbot --nginx --non-interactive --agree-tos --register-unsafely-without-email 
 cat > /etc/systemd/system/smiot.service <<'UNIT'
 [Unit]
 Description=SMIOT Smart Farm application
-After=network-online.target mongod.service mosquitto.service datadog-agent.service
+After=network-online.target mongod.service mosquitto.service
 Wants=network-online.target
 [Service]
 Type=simple
@@ -78,48 +80,7 @@ ReadWritePaths=/opt/smiot/logs /opt/smiot/.nicegui
 [Install]
 WantedBy=multi-user.target
 UNIT
-# Standard MongoDB integration with a dedicated read-only user; DBM is billed separately.
-source /etc/smiot/app.env
-DD_API_KEY="$DD_API_KEY" DD_SITE="$DD_SITE" bash -c "\$(curl -L https://s3.amazonaws.com/dd-agent/scripts/install_script_agent7.sh)"
-DD_DB_PASS=$(jq -r .MONGO_DD_PASSWORD /etc/smiot/secrets.json)
-cat > /etc/datadog-agent/conf.d/mongo.d/conf.yaml <<MONGO
-init_config:
-instances:
- - hosts: ["127.0.0.1:27017"]
-   username: datadog
-   password: "${DD_DB_PASS}"
-   options: {authSource: admin}
-    dbm: false
-   cluster_name: smiot-community
-   additional_metrics: ["metrics.commands", "tcmalloc", "top", "collection"]
-   collections_indexes_stats: true
-   database_autodiscovery: {enabled: true}
-MONGO
-chmod 640 /etc/datadog-agent/conf.d/mongo.d/conf.yaml
-chown root:dd-agent /etc/datadog-agent/conf.d/mongo.d/conf.yaml
-sed -i 's/^# logs_enabled: false/logs_enabled: true/' /etc/datadog-agent/datadog.yaml
-cat >> /etc/datadog-agent/datadog.yaml <<'DDCFG'
-apm_config:
-  enabled: true
-  receiver_port: 8126
-dogstatsd_port: 8125
-tags:
- - env:production
- - project:smiot
- - database:mongodb-community
-DDCFG
-mkdir -p /etc/datadog-agent/conf.d/smiot.d
-cat > /etc/datadog-agent/conf.d/smiot.d/conf.yaml <<'DDLOG'
-logs:
-  - type: file
-    path: /opt/smiot/logs/*.log
-    service: smiot-smart-farm
-    source: python
-DDLOG
-chmod 640 /etc/datadog-agent/conf.d/smiot.d/conf.yaml
-chown root:dd-agent /etc/datadog-agent/conf.d/smiot.d/conf.yaml
-usermod -a -G smiot dd-agent || true
-systemctl enable --now datadog-agent
+# Standalone monitoring is installed by deploy/local_recovery/install.sh.
 systemctl daemon-reload
 systemctl enable --now smiot
 # Nightly compressed MongoDB backup to the encrypted S3 bucket; object lifecycle is 35 days.
@@ -228,7 +189,7 @@ User=smiot
 Group=smiot
 WorkingDirectory=/opt/smiot
 EnvironmentFile=/etc/smiot/app.env
-ExecStart=/opt/smiot/.venv/bin/python -X utf8 /opt/smiot/scripts/wokwi_datadog_bridge.py
+ExecStart=/opt/smiot/.venv/bin/python -X utf8 /opt/smiot/scripts/wokwi_mqtt_bridge.py
 Restart=on-failure
 RestartSec=5
 [Install]

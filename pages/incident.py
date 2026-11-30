@@ -1,9 +1,9 @@
 """pages/incident.py - Hop so su co: danh sach /incident, ho so /incident/{id} (chi admin).
 
-Chia vai: Datadog = dieu tra (monitor, workflow, log, trace); MongoDB = ho so, so do, tac dong;
+Chia vai: bộ giám sát SMIOT = dieu tra (monitor, workflow, log, trace); MongoDB = ho so, so do, tac dong;
 app = dieu huong. Chi doc qua service.incident_blackbox (list_incidents, build_incident_timeline).
 Ho so chi dung du lieu cua DUNG incident do. Gia tri lay tu cau hinh ca (CASES) phai ghi ro
-"theo cau hinh ca"; moi link Datadog chi hien khi co ID that.
+"theo cau hinh ca"; moi link bộ giám sát SMIOT chi hien khi co ID that.
 """
 
 from __future__ import annotations
@@ -31,12 +31,8 @@ from service.incident_blackbox import (
     ACTIVE_STATUSES, ALL_STATUSES, CASES, UNKNOWN, build_incident_timeline, case_for_kind,
     latest_by_case, list_incidents,
 )
-from service.datadog_reader import read_incident_snapshot, read_monitor_overview
+from service.local_observability import read_incident_snapshot, read_monitor_overview
 
-DD_BASE = "https://app.datadoghq.com"
-# Current US1 dashboard in the active Datadog organization. nkc-685-vw8 is a
-# historical ID from the previous organization (404): never link to it.
-DD_DASHBOARD = f"{DD_BASE}/dashboard/rzf-su8-zgf/smiot--10-farm-portfolio"
 MAX_EVENT_ROWS = 500
 MAX_LIST_ROWS = 200
 MAX_GAP_MINUTES = 1440  # chan so phut cua mot khoang thieu mau khi ve bieu do
@@ -44,10 +40,10 @@ REFRESH_LIST_SECONDS = 15
 REFRESH_DETAIL_SECONDS = 20
 
 SRC_MONGO = "MongoDB"
-SRC_DATADOG = "Datadog →"
+SRC_LOCAL = "bộ giám sát SMIOT →"
 
-# Su kien trong nhat ky MongoDB ma nguon thuc su la Datadog (mốc phat hien theo monitor).
-DATADOG_SOURCED_KINDS = frozenset({"detected"})
+# Su kien trong nhat ky MongoDB ma nguon thuc su la bộ giám sát SMIOT (mốc phat hien theo monitor).
+LOCAL_SOURCED_KINDS = frozenset({"detected"})
 
 QUALITY_KEYS = ("valid", "abnormal", "missing")
 QUALITY_LABELS = {"valid": "Mẫu hợp lệ", "abnormal": "Mẫu bất thường", "missing": "Phút thiếu mẫu"}
@@ -180,7 +176,7 @@ def _as_count(value: Any) -> int | None:
 
 
 # ---------------------------------------------------------------------------
-# Ham thuan: tom tat, link Datadog
+# Ham thuan: tom tat, link bộ giám sát SMIOT
 # ---------------------------------------------------------------------------
 def _node_phrase(node_id: Any) -> str:
     return f" Node {node_id}" if node_id is not None else ""
@@ -240,7 +236,7 @@ def incident_summary(kind: str | None, node_id: Any = None,
         return f"{head} Chỉ coi là phục hồi khi hồ sơ này có bằng chứng kiểm tra sau xử lý."
     if kind == "scenario_event":
         return f"{head} Tín hiệu này được tạo trong bộ mô phỏng; phần nguyên nhân vật lý hoặc hạ tầng thật chưa được khẳng định."
-    return "Loại sự cố này chưa có mô tả trên trang; xem chi tiết trong Datadog."
+    return "Loại sự cố này chưa có mô tả trên trang; xem chi tiết trong bộ giám sát SMIOT."
 
 
 def _case_config(inc: dict[str, Any]) -> dict[str, Any]:
@@ -259,82 +255,37 @@ def _workflow_id(inc: dict[str, Any], config_fallback: bool = True) -> str | Non
 
 
 def _monitor_links(inc: dict[str, Any], config_fallback: bool = True) -> list[tuple[str, str, str]]:
-    monitor = _monitor_id(inc, config_fallback)
-    return [(f"Monitor {monitor}", f"{DD_BASE}/monitors/{quote(monitor)}", monitor)] if monitor else []
+    return []
 
 
 def _execution_links(inc: dict[str, Any], config_fallback: bool = True) -> list[tuple[str, str, str]]:
-    workflow, execution = _workflow_id(inc, config_fallback), inc.get("last_workflow_execution_id")
-    if not (workflow and execution):
-        return []
-    return [(f"Execution {_short(str(execution), 8)}",
-             f"{DD_BASE}/workflow/{quote(workflow)}?instance={quote(str(execution))}", str(execution))]
+    return []
 
 
 def _workflow_links(inc: dict[str, Any], config_fallback: bool = True) -> list[tuple[str, str, str]]:
-    workflow = _workflow_id(inc, config_fallback)
-    if not workflow:
-        return []
-    return [(f"Workflow {_short(workflow, 8)}", f"{DD_BASE}/workflow/{quote(workflow)}", workflow),
-            *_execution_links(inc, config_fallback)]
+    return []
 
 
 def _logs_link(inc: dict[str, Any]) -> list[tuple[str, str, str]]:
-    """Tim log theo ma su co, kem khung gio cua su co khi co.
-
-    service.logger.log_incident_event ghi ma su co o dang JSON long
-    ({"incident": {"id": ...}}); Agent facet thanh thuoc tinh @incident.id
-    thay vi giu nguyen van ban day du de tim kiem toan van khop (ma co dau
-    gach ngang khong khop tim kiem toan van co ngoac kep). Dung dung thuoc tinh.
-    """
-    inc_id = str(inc.get("incident_id") or inc.get("_id") or "")
-    if not inc_id:
-        return []
-    q = f'@incident.id:"{inc_id}"'
-    url = f"{DD_BASE}/logs?query={quote(q)}"
-    window = metric_window(inc)
-    if window:
-        url += f"&from_ts={_epoch_ms(window[0])}&to_ts={_epoch_ms(window[1])}&live=false"
-    return [("Logs của sự cố", url, q)]
+    return []
 
 
 def _trace_links(inc: dict[str, Any]) -> list[tuple[str, str, str]]:
-    """Tat ca trace cua su co (theo thu tu trong du lieu). Chi dung trong expansion 'Tat ca trace'."""
-    ev = inc.get("evidence") or {}
-    traces = [t for t in (ev.get("trace_ids") or []) if t]
-    return [(f"Trace {_short(str(t), 6)}", f"{DD_BASE}/apm/trace/{quote(str(t))}", str(t)) for t in traces]
+    return []
 
 
 def _first_trace_link(inc: dict[str, Any]) -> list[tuple[str, str, str]]:
-    """Chi trace DAU TIEN, nhan ngan 'Trace'. Dung o hang nut dau trang va cau 3."""
-    traces = _trace_links(inc)
-    if not traces:
-        return []
-    _, url, tip = traces[0]
-    return [("Trace", url, tip)]
+    return []
 
 
 def _link_groups(incident: dict[str, Any] | None) -> dict[str, list[tuple[str, str, str]]]:
-    """Nhom link theo muc dich dieu tra. Moi muc: (nhan hien thi, url day du, tooltip).
-
-    Khong con duoc render (cac link da nam o hang nut dau trang); giu lai de tests/test_incident_cases.py
-    van import duoc. Chi them link khi du lieu co gia tri; khong dung link du doan.
-    """
-    inc = incident or {}
-    groups: dict[str, list[tuple[str, str, str]]] = {
-        "Phát hiện": _monitor_links(inc),
-        "Hành động": _workflow_links(inc),
-        "Nhật ký & điều tra": _logs_link(inc),
-        "Dấu vết (trace)": _trace_links(inc),
-        "Hạ tầng": [("Dashboard SMIOT", DD_DASHBOARD, "Dashboard vận hành")],
-    }
-    return {k: v for k, v in groups.items() if v}
+    return {}
 
 
 METRIC_WINDOW_PAD = timedelta(minutes=15)
 
-# Metric Datadog theo loai su co: (ten metric, kieu gop, mo ta ngan).
-# Các liên kết vẫn mở trực tiếp Datadog; snapshot bên dưới đọc read-only từ API.
+# Metric bộ giám sát SMIOT theo loai su co: (ten metric, kieu gop, mo ta ngan).
+# Các liên kết vẫn mở trực tiếp bộ giám sát SMIOT; snapshot bên dưới đọc read-only từ API.
 METRICS_BY_KIND: dict[str, list[tuple[str, str, str]]] = {
     "false_offline": [
         ("smiot.telemetry.status_mismatch", "max:smiot.telemetry.status_mismatch{*} by {farm,node}",
@@ -360,7 +311,7 @@ METRICS_BY_KIND: dict[str, list[tuple[str, str, str]]] = {
     ],
 }
 
-try:  # Metrics Explorer nhan trang thai bieu do qua phan # cua URL, nen bang lz-string (cung dinh dang Datadog dung).
+try:  # Metrics Explorer nhan trang thai bieu do qua phan # cua URL, nen bang lz-string (cung dinh dang bộ giám sát SMIOT dung).
     from lzstring import LZString as _LZString
 
     _LZ = _LZString()
@@ -369,7 +320,7 @@ except ImportError:  # thieu thu vien: chuyen sang trang Metrics Summary, khong 
 
 
 def metric_window(inc: dict[str, Any] | None, now: datetime | None = None) -> tuple[datetime, datetime] | None:
-    """Cua so thoi gian cua su co cho lien ket Datadog: mo su co -15 phut den phuc hoi +15 phut (hoac hien tai).
+    """Cua so thoi gian cua su co cho lien ket bộ giám sát SMIOT: mo su co -15 phut den phuc hoi +15 phut (hoac hien tai).
 
     Khong co moc mo su co thi tra None de khong tao link doan.
     """
@@ -389,7 +340,7 @@ def _epoch_ms(value: datetime) -> int:
 
 
 def _explorer_state(query: str) -> str:
-    """Trang thai Metrics Explorer (1 bieu do duong), dung dung cau truc Datadog tao ra khi mo mot truy van."""
+    """Trang thai Metrics Explorer (1 bieu do duong), dung dung cau truc bộ giám sát SMIOT tao ra khi mo mot truy van."""
     return json.dumps({
         "widget": {
             "definition": {
@@ -409,33 +360,16 @@ def _explorer_state(query: str) -> str:
 
 
 def _explorer_url(name: str, query: str, start_ms: int, end_ms: int) -> str:
-    """URL Metrics Explorer co san truy van va khung gio co dinh; thieu lzstring thi mo Metrics Summary cua metric."""
-    if _LZ is None:
-        return f"{DD_BASE}/metric/summary?metric={quote(name)}"
-    state = _LZ.compressToEncodedURIComponent(_explorer_state(query))
-    return f"{DD_BASE}/metric/explorer?start={start_ms}&end={end_ms}&paused=true#{state}"
+    return ""
 
 
 def metric_links(incident: dict[str, Any] | None, now: datetime | None = None) -> list[tuple[str, str, str]]:
-    """Lien ket sau toi metric Datadog cua su co: (nhan, url, mo ta). Rong neu khong ro kind hoac moc thoi gian."""
-    inc = incident or {}
-    specs = METRICS_BY_KIND.get(str(inc.get("kind") or ""))
-    window = metric_window(inc, now)
-    if not specs or window is None:
-        return []
-    start_ms, end_ms = _epoch_ms(window[0]), _epoch_ms(window[1])
-    links: list[tuple[str, str, str]] = []
-    for name, query, note in specs:
-        links.append((name, _explorer_url(name, query, start_ms, end_ms), note))
-    links.append(("Dashboard SMIOT theo thời gian sự cố",
-                  f"{DD_DASHBOARD}?from_ts={start_ms}&to_ts={end_ms}&live=false",
-                  "Dashboard vận hành, khung giờ của sự cố"))
-    return links
+    return []
 
 
 def mongo_only_events(events: list[dict[str, Any]] | None) -> list[dict[str, Any]]:
-    """Bo cac muc co nguon Datadog (mốc phát hiện theo monitor); giu telemetry, quyet dinh, so lenh, moc su co."""
-    return [e for e in (events or []) if e.get("kind") not in DATADOG_SOURCED_KINDS]
+    """Bo cac muc co nguon bộ giám sát SMIOT (mốc phát hiện theo monitor); giu telemetry, quyet dinh, so lenh, moc su co."""
+    return list(events or [])
 
 
 RECOVERY_GENERIC = "Đã xác minh (xem chi tiết trong MongoDB)"
@@ -501,7 +435,7 @@ def format_recovery_evidence(verification: Any, kind: str | None = None, at: Any
 
     Co truyen `at` (moc xac minh, co the None) thi trang thai monitor luon di kem moc gio:
     "Monitor OK lúc xác minh 04:26" hoac "Monitor OK lúc xác minh (chưa ghi giờ)" - ban ghi MongoDB,
-    khong phai trang thai hien tai tren Datadog.
+    khong phai trang thai hien tai tren bộ giám sát SMIOT.
 
     Nhan cac dang: verifier long (verification["verifier"]), method=auto_flatline_recovery_verified,
     false_offline (mongo_newest_received_at/age_s/display_now/computed_now), service_down (http_status,
@@ -576,7 +510,7 @@ def build_six_questions(incident: dict[str, Any] | None, timeline: dict[str, Any
     detected = inc.get("detected_at")
     detected_text = _fmt(detected) if detected else UNKNOWN
     if monitor:
-        detected_text += f" · monitor {monitor} (Datadog)"
+        detected_text += " · xem nguồn phát hiện trong hồ sơ"
 
     lot_ids = [str(lot.get("lot_id")) for lot in lots if lot.get("lot_id") is not None]
     lot_text = ", ".join(lot_ids) if lot_ids else str(tl.get("affected_lots_status") or UNKNOWN)
@@ -590,23 +524,23 @@ def build_six_questions(incident: dict[str, Any] | None, timeline: dict[str, Any
     else:
         recovery_text = UNKNOWN
 
-    evidence_text = "Nằm trong log và trace của Datadog. Log ghi chuỗi sự kiện đầy đủ, trace cho thấy đường đi của yêu cầu."
+    evidence_text = "Xem nhật ký nội bộ và dòng thời gian khớp mã sự cố. Chỉ hiển thị bằng chứng đã được ghi nhận."
     if not trace_links:
-        evidence_text += " Chưa có trace_id trong dữ liệu."
+        evidence_text += " Dấu vết thực thi được ghi riêng theo mã sự cố."
 
     return [
         {"question": "Chuyện gì xảy ra?", "answer": incident_headline(
             kind, inc.get("node_id"), inc.get("scenario_title")),
-         "sources": [SRC_DATADOG], "links": _monitor_links(inc)},
+         "sources": [SRC_LOCAL], "links": _monitor_links(inc)},
         {"question": "Phát hiện lúc nào?", "answer": detected_text,
-         "sources": [SRC_MONGO, SRC_DATADOG], "links": _monitor_links(inc)},
+         "sources": [SRC_MONGO, SRC_LOCAL], "links": _monitor_links(inc)},
         {"question": "Bằng chứng gốc là gì?", "answer": evidence_text,
-         "sources": [SRC_DATADOG], "links": [*_logs_link(inc), *_first_trace_link(inc)]},
+         "sources": [SRC_LOCAL], "links": [*_logs_link(inc), *_first_trace_link(inc)]},
         {"question": "Lô nào bị ảnh hưởng?", "answer": lot_text,
          "sources": [SRC_MONGO], "links": []},
         {"question": "Vì sao chọn hành động đó?",
          "answer": (inc.get("scenario_response") if kind == "scenario_event" else SAFETY_RULE_BY_KIND.get(kind, UNKNOWN)) or UNKNOWN,
-         "sources": [SRC_DATADOG], "links": _execution_links(inc)},
+         "sources": [SRC_LOCAL], "links": _execution_links(inc)},
         {"question": "Dữ liệu nào chứng minh phục hồi?", "answer": recovery_text,
          "sources": [SRC_MONGO], "links": []},
     ]
@@ -956,7 +890,7 @@ def _downsample(pts: list[Any], limit: int = 700) -> list[Any]:
 
 def measure_chart_options(inc: dict[str, Any], events: list[dict[str, Any]] | None,
                           now: datetime | None = None, dd: dict[str, Any] | None = None) -> dict[str, Any] | None:
-    """Duong do am dat quanh su co: MongoDB (xanh) va, neu Datadog co diem, Datadog (tim) tren cung truc.
+    """Duong do am dat quanh su co: MongoDB (xanh) va, neu bộ giám sát SMIOT co diem, bộ giám sát SMIOT (tim) tren cung truc.
 
     Danh dau cac moc that cua ho so. None neu ca hai nguon deu khong co diem.
     """
@@ -984,7 +918,7 @@ def measure_chart_options(inc: dict[str, Any], events: list[dict[str, Any]] | No
                        "itemStyle": {"color": CHART["series"][0]},
                        "data": [[_vn_ms(t), v] for t, v in pts]})
     if soil:
-        series.append({"type": "line", "name": "Datadog", "showSymbol": False,
+        series.append({"type": "line", "name": "bộ giám sát SMIOT", "showSymbol": False,
                        "lineStyle": {"width": 1.5, "color": CHART["dd"]}, "itemStyle": {"color": CHART["dd"]},
                        "data": [[int(t * 1000) + VN_OFFSET_MS, v] for t, v in soil]})
     series[0]["markLine"] = {"silent": True, "symbol": "none", "data": _incident_marks(inc)}
@@ -996,7 +930,7 @@ def measure_chart_options(inc: dict[str, Any], events: list[dict[str, Any]] | No
 
 
 def dd_metric_options(inc: dict[str, Any], dd: dict[str, Any] | None) -> dict[str, Any] | None:
-    """Metric phat hien cua Datadog tren truc thoi gian, co vach moc su co va nguong critical neu API tra ve."""
+    """Metric phat hien cua bộ giám sát SMIOT tren truc thoi gian, co vach moc su co va nguong critical neu API tra ve."""
     series = [(float(p[0]), float(p[1])) for p in ((dd or {}).get("series") or [])
               if isinstance(p, (list, tuple)) and len(p) == 2 and _finite(p[1]) is not None]
     if not series:
@@ -1010,7 +944,7 @@ def dd_metric_options(inc: dict[str, Any], dd: dict[str, Any] | None) -> dict[st
                                 "position": "insideEndTop"}})
     option = _time_axis_option("")
     option["series"] = [{
-        "type": "line", "name": "Metric Datadog", "showSymbol": False,
+        "type": "line", "name": "Metric bộ giám sát SMIOT", "showSymbol": False,
         "lineStyle": {"width": 2, "color": CHART["dd"]}, "itemStyle": {"color": CHART["dd"]},
         "data": [[int(t * 1000) + VN_OFFSET_MS, v] for t, v in series],
         "markLine": {"silent": True, "symbol": "none", "data": marks},
@@ -1019,12 +953,7 @@ def dd_metric_options(inc: dict[str, Any], dd: dict[str, Any] | None) -> dict[st
 
 
 def dashboard_window_link(inc: dict[str, Any], now: datetime | None = None) -> tuple[str, str, str] | None:
-    window = metric_window(inc, now)
-    if window is None:
-        return None
-    return ("Dashboard SMIOT theo thời gian sự cố",
-            f"{DD_DASHBOARD}?from_ts={_epoch_ms(window[0])}&to_ts={_epoch_ms(window[1])}&live=false",
-            "Dashboard vận hành, khung giờ của sự cố")
+    return None
 
 
 def case_file_state(tl: dict[str, Any], dd: dict[str, Any] | None = None) -> dict[str, Any]:
@@ -1036,10 +965,10 @@ def case_file_state(tl: dict[str, Any], dd: dict[str, Any] | None = None) -> dic
     commands = ledger_commands(events)
     decisions = [e for e in events if e.get("source_collection") == "operational_decisions"]
     points = measurement_points(events)
-    traces = [t for t in (ev.get("trace_ids") or []) if t]
+    traces = [str(t.get("trace_id") or t.get("operation")) for t in ((dd or {}).get("traces") or []) if isinstance(t, dict) and (t.get("trace_id") or t.get("operation"))]
     observations = [o for o in (ev.get("workflow_observations") or []) if isinstance(o, dict)]
     monitor, workflow = _monitor_id(inc, False), _workflow_id(inc, False)
-    has_dd = bool(monitor or inc.get("last_workflow_execution_id") or traces or observations)
+    has_dd = bool((dd or {}).get("logs") or (dd or {}).get("events") or observations or inc.get("diagnostics"))
     has_decision = bool(decisions or inc.get("last_action") or inc.get("safe_at")
                         or inc.get("last_workflow_disposition"))
     has = [bool(inc.get("detected_at") or inc.get("opened_at")), bool(points), has_dd, has_decision,
@@ -1067,7 +996,7 @@ def case_file_state(tl: dict[str, Any], dd: dict[str, Any] | None = None) -> dic
         rec_step = step("Phục hồi", False, verdict[1])
     chain = [
         step("Phát hiện", has[0], fmt_time(inc.get("detected_at") or inc.get("opened_at"))),
-        step("Datadog", has[2], "Có monitor, workflow hoặc trace" if has_dd else "Chưa gắn"),
+        step("Điều tra nội bộ", has[2], "Có nhật ký hoặc kết quả điều tra" if has_dd else "Chưa gắn"),
         step("Bối cảnh", has[1], f"{len(points)} mẫu" if points else "Chưa có mẫu"),
         step("Quyết định", has[3], f"{len(decisions)} bản ghi" if decisions else ("Có ghi nhận" if has[3] else "Chưa ghi nhận")),
         ack_step, rec_step,
@@ -1121,27 +1050,27 @@ def build_phases(inc: dict[str, Any], verdict: tuple[str, str, str], commands: l
     """Ba pha Phat hien / Dieu tra / Phan ung, moi pha 2 dong. Dong 2 chi co khi du hai moc that."""
     monitor = _monitor_id(inc, False)
     detected = inc.get("detected_at")
-    line1 = (f"Monitor {monitor} báo lúc {fmt_time(detected)}" if monitor and detected
+    line1 = (f"Phát hiện lúc {fmt_time(detected)}" if detected
              else (f"Phát hiện lúc {fmt_time(detected)}" if detected else "Hồ sơ chưa ghi mốc phát hiện"))
     gap = format_gap(inc.get("fault_started_at"), detected)
-    detect = {"key": "detect", "title": "1 · Phát hiện", "owner": "datadog", "line1": line1,
+    detect = {"key": "detect", "title": "1 · Phát hiện", "owner": "local", "line1": line1,
               "line2": f"Sau khi lỗi bắt đầu {gap}" if gap and gap != "0 giây" else None}
 
     runs = len(observations) or (1 if inc.get("last_workflow_execution_id") else 0)
     logs = (dd or {}).get("logs")
-    # Only count evidence explicitly linked to this incident.  Datadog traces
+    # Only count evidence explicitly linked to this incident.  bộ giám sát SMIOT traces
     # that merely fall in the same time window are context, not proof for this
     # case.  Likewise, a stored synthetic observation is a reference to a
     # reviewed run, not a newly executed live run.
-    parts = [f"{len(traces)} trace gắn mã sự cố" if traces else "chưa có trace gắn mã sự cố",
-             f"{runs} workflow đã ghi trong hồ sơ" if runs else "chưa có workflow gắn hồ sơ"]
+    parts = [f"{len(traces)} dấu vết thực thi" if traces else "chưa ghi dấu vết thực thi",
+             f"{runs} lần xử lý đã ghi trong hồ sơ" if runs else "chưa có lần xử lý gắn hồ sơ"]
     if isinstance(logs, list):
         parts.append(f"{len(logs)}{'+' if (dd or {}).get('logs_more') else ''} dòng log khớp mã sự cố")
     result_label, _code = disposition_label(inc.get("last_workflow_disposition"))
     status = inc.get("last_workflow_status")
     result = " / ".join(str(x) for x in (status, result_label) if x)
-    investigate = {"key": "investigate", "title": "2 · Điều tra", "owner": "datadog",
-                   "line1": ", ".join(parts), "line2": f"Kết quả workflow: {result}" if result else None}
+    investigate = {"key": "investigate", "title": "2 · Điều tra", "owner": "local",
+                   "line1": ", ".join(parts), "line2": f"Kết quả xử lý: {result}" if result else None}
 
     sent = [c for c in commands if c.get("sent_at") or c.get("acked_at")]
     names = [f"{c['label'].split(' (')[-1].rstrip(')') if '(' in c['label'] else c['label']} "
@@ -1382,7 +1311,7 @@ def _chip_for_monitor(info: dict[str, Any] | None, overview: dict[str, Any] | No
     if not overview.get("available"):
         return "none", "Chưa đọc được"
     if info is None:
-        return "stale", "Không có trong tổ chức Datadog"
+        return "stale", "Chưa có kết quả giám sát nội bộ"
     state = str(info.get("overall_state") or "Unknown")
     return _monitor_level(state), _state_vi(state)
 
@@ -1397,7 +1326,7 @@ def incident_list_page(farm: str = ""):
         global_topbar("Sự cố", emoji="", show_farm_selector=False)
         with ui.element("div").classes("content-area inc-wrap"):
             with ui.element("div").classes("sm-stack"):
-                with page_header("Sự cố", "Datadog phát hiện và điều tra; MongoDB giữ hồ sơ và tác động; ứng dụng dẫn bạn tới đúng chỗ."):
+                with page_header("Sự cố", "SMIOT phát hiện, điều tra và phục hồi; MongoDB lưu số đo và bằng chứng của từng sự cố."):
                     sim_badge()
                 view = {"farm": farm if farm in FARM_KEYS else "", "group": "all", "case": 0,
                         "tab": "complete", "page": 0}
@@ -1407,78 +1336,36 @@ def incident_list_page(farm: str = ""):
                     dd_block.refresh()
                     results.refresh()
 
-                # ---- Khoi A: Datadog dang thay gi (pha Phat hien) --------------------
+                # ---- Khoi A: bộ giám sát SMIOT dang thay gi (pha Phat hien) --------------------
                 @ui.refreshable
                 def dd_block():
                     overview = data["dd"]
-                    case_ids = [c["monitor_id"] for c in CASES.values() if c.get("monitor_id")]
-                    note = (f"Đọc từ Datadog (chỉ đọc) lúc {fmt_time(overview.get('fetched_at'), with_date=False)}"
-                            if overview and overview.get("available") else "Đọc từ Datadog (chỉ đọc)")
-                    box = panel("Datadog đang thấy gì", "Phát hiện: trạng thái giám sát của mười ca vận hành").classes("dd-panel")
-                    with box:
-                        with ui.element("div").classes("sm-inline"):
-                            ui.label(note).classes("dd-src").style("margin-left:0")
-                            ext_link("Mở danh sách bộ giám sát trên Datadog ↗", f"{DD_BASE}/monitors/manage?q=SMIOT")
+                    with panel("Bộ giám sát SMIOT", "Phát hiện và phục hồi trên cùng máy chủ; dữ liệu lưu tại MongoDB"):
                         if overview is None:
-                            state_panel("loading", "Đang đọc Datadog", "Chỉ đọc, tối đa vài giây.")
+                            state_panel("loading", "Đang đọc bộ giám sát", "Đọc dữ liệu nội bộ.")
                         elif not overview.get("available"):
-                            reason = overview.get("reason")
-                            retry = dd_reason(reason) in {"timeout", "network"}
-                            dd_state_panel(reason, on_action=(load_dd if retry else
-                                                              (lambda: ui.navigate.to(f"{DD_BASE}/monitors/manage?q=SMIOT", new_tab=True))))
+                            state_panel("stale", "Chưa đọc được bộ giám sát", str(overview.get("reason") or "Kiểm tra dịch vụ giám sát và MongoDB."))
                         else:
                             counts = overview.get("counts") or {}
                             with stats():
-                                stat("Đang báo động", counts.get("Alert", 0), None, "Datadog, trạng thái hiện tại",
-                                     level="act" if counts.get("Alert") else None)
-                                stat("Đang cảnh báo", counts.get("Warn", 0), None, "Datadog, trạng thái hiện tại",
-                                     level="watch" if counts.get("Warn") else None)
-                                stat("Không có dữ liệu", counts.get("No Data", 0), None, "Datadog, trạng thái hiện tại")
-                                stat("Bình thường", counts.get("OK", 0), None, f"trong {overview.get('total', 0)} bộ giám sát SMIOT")
-                            missing = overview.get("missing_ids") or []
-                            if missing:
-                                source_note(f"{len(missing)} bộ giám sát theo cấu hình ca không có trong tổ chức Datadog đang dùng.")
-                        runs_by_case = case_runs([r for r in (data["rows"] or [])
-                                                  if not view["farm"] or r.get("farm_key") == view["farm"]])
-                        with ui.element("div").classes("dd-cases").style("margin-top:12px"):
+                                stat("Đang báo động", counts.get("Alert"), None, "Theo kết quả kiểm tra nội bộ", level="act" if counts.get("Alert") else None)
+                                stat("Cần theo dõi", counts.get("Warn"), None, "Theo kết quả kiểm tra nội bộ")
+                                stat("Chưa có dữ liệu", counts.get("No Data"), None, "Chưa có kết quả kiểm tra mới")
+                                stat("Bình thường", counts.get("OK"), None, "Đã có kết quả kiểm tra")
+                            source_note(f"Đọc MongoDB lúc {fmt_time(overview.get('fetched_at'))}")
+                        runs_by_case = case_runs([r for r in (data["rows"] or []) if not view["farm"] or r.get("farm_key") == view["farm"]])
+                        with ui.element("div").classes("dd-cases"):
                             for number, case in CASES.items():
-                                runs = runs_by_case.get(number, [])
                                 info = ((overview or {}).get("monitors") or {}).get(str(case.get("monitor_id")))
                                 level, text = _chip_for_monitor(info, overview)
                                 with ui.element("div").classes("dd-case" + (" on" if view["case"] == number else "")):
                                     def toggle(n=number):
-                                        view["case"] = 0 if view["case"] == n else n
-                                        view["page"] = 0
+                                        view.update(case=0 if view["case"] == n else n, page=0)
                                         redraw()
-                                    button = ui.element("button").classes("dd-case-btn").props('type="button"')
-                                    with button:
-                                        ui.label(case["title"])
-                                    button.on("click", lambda _e, t=toggle: t())
+                                    ui.button(case["title"], on_click=toggle).props("flat no-caps").classes("dd-case-btn")
                                     status_chip(level, text)
-                                    changed = info.get("overall_state_modified") if info else None
-                                    if changed:
-                                        ui.label(f"Đổi trạng thái lần cuối {fmt_time(changed)}").classes("inc-case-meta")
-                                    ui.label(case_summary_text(runs, case) + " (MongoDB)").classes("inc-case-meta")
-                                    with ui.element("div").classes("inc-case-links"):
-                                        if case.get("monitor_id"):
-                                            ext_link("Bộ giám sát ↗", f"{DD_BASE}/monitors/{quote(str(case['monitor_id']))}")
-                                        if case.get("workflow_id"):
-                                            ext_link("Quy trình xử lý ↗", f"{DD_BASE}/workflow/{quote(str(case['workflow_id']))}")
-                        source_note("Bộ giám sát và quy trình xử lý ở đây là theo cấu hình ca, không phải của từng hồ sơ. Bấm tên ca để lọc hồ sơ.")
-                        if overview and overview.get("available"):
-                            extra = [m for mid, m in (overview.get("monitors") or {}).items() if mid not in case_ids]
-                            if extra:
-                                _block_title("Bộ giám sát SMIOT khác trong tổ chức Datadog (không gắn với ca nào theo cấu hình)")
-                                rows_extra = []
-                                for m in extra:
-                                    def state_cell(m=m):
-                                        status_chip(_monitor_level(m["overall_state"]), _state_vi(m["overall_state"]))
-
-                                    def open_cell(m=m):
-                                        ext_link("Mở ↗", f"{DD_BASE}/monitors/{quote(str(m['id']))}")
-                                    rows_extra.append([m.get("name") or m["id"], state_cell,
-                                                       fmt_time(m.get("overall_state_modified")), open_cell])
-                                _table(["Bộ giám sát", "Trạng thái", "Đổi trạng thái lần cuối", ""], rows_extra, 520)
+                                    ui.label(case_summary_text(runs_by_case.get(number, []), case) + " (MongoDB)").classes("inc-case-meta")
+                        source_note("Bấm tên ca để lọc hồ sơ. Kết quả phục hồi được tính từ bằng chứng từng sự cố.")
 
                 dd_block()
 
@@ -1534,7 +1421,7 @@ def incident_list_page(farm: str = ""):
                                         with ui.element("div").classes("inc-case-links"):
                                             ui.link("Mở hồ sơ", f"/incident/{quote(incident_id, safe='')}").classes("sm-link")
                                             if r.get("monitor_id"):
-                                                ext_link("Bộ giám sát ↗", f"{DD_BASE}/monitors/{quote(str(r['monitor_id']))}")
+                                                pass  # historical external navigation retired
                         source_note("Cùng nguồn với mục \"Cần chú ý\" trên Tổng quan (bộ sưu tập operational_incidents).")
 
                     # Khoi C: da dong
@@ -1594,7 +1481,7 @@ def incident_list_page(farm: str = ""):
 
                                 monitor = r.get("monitor_id")
                                 rows_out.append([when, _scope_text(r), kind_name(r.get("kind")),
-                                                 f"Monitor {monitor}" if monitor else "chưa ghi", phases, verdict,
+                                                 r.get("detected_by") or r.get("source") or "Chưa ghi nguồn", phases, verdict,
                                                  format_duration(r.get("opened_at"), r.get("recovered_at"))
                                                  if level == "ok" else "—", open_link])
                             _table(["Thời điểm", "Nhà màng", "Loại", "Phát hiện bởi", "3 pha", "Kết luận", "Kéo dài", ""],
@@ -1608,7 +1495,7 @@ def incident_list_page(farm: str = ""):
                                     ui.button("Trang sau", on_click=lambda: (view.update(page=view["page"] + 1), results.refresh())
                                               ).props("flat dense no-caps" + ("" if view["page"] < pages - 1 else " disable")
                                                       ).classes("sm-btn-quiet")
-                        source_note("3 pha: Phát hiện, Điều tra (Datadog), Phản ứng (workflow và MongoDB). "
+                        source_note("3 pha: Phát hiện, Điều tra (bộ giám sát SMIOT), Phản ứng (workflow và MongoDB). "
                                     "Kết luận tính theo bằng chứng phục hồi trong từng hồ sơ.")
 
                 async def compute_flags():
@@ -1682,14 +1569,13 @@ def incident_detail_page(incident_id: str):
         with ui.element("div").classes("content-area inc-wrap"):
             ui.link("← Tất cả sự cố", "/incident").classes("sm-link").style("margin-bottom:10px;display:inline-block")
             holder = ui.element("div").classes("sm-stack")
-            agent_holder = ui.element("div").classes("sm-stack")
             last_sig: dict[str, Any] = {"value": None}
 
             async def load(force: bool = False):
                 if force or last_sig["value"] is None:
                     holder.clear()
                     with holder:
-                        state_panel("loading", "Đang tải hồ sơ", "Đọc MongoDB và Datadog.")
+                        state_panel("loading", "Đang tải hồ sơ", "Đọc MongoDB và bộ giám sát SMIOT.")
                 try:
                     tl = await run.io_bound(build_incident_timeline, incident_id)
                 except Exception as exc:
@@ -1728,42 +1614,16 @@ def incident_detail_page(incident_id: str):
                 with holder:
                     _render(tl, dd, refresh=lambda: load(True))
 
-            async def load_agent_once():
-                """Separate, single-shot load: never re-entered by the recurring
-                refresh timer below, so it can never render the agent panel twice."""
-                try:
-                    tl = await run.io_bound(build_incident_timeline, incident_id)
-                except Exception:
-                    return
-                inc = tl.get("incident") or {}
-                if inc.get("kind") not in {"service_down", "soil_humidity_spike"}:
-                    return
-                with agent_holder:
-                    try:
-                        from agent.web_live import render_incident_agent
-                        render_incident_agent(inc)
-                    except Exception:
-                        pass
-
             ui.timer(0.1, load, once=True)
             ui.timer(REFRESH_DETAIL_SECONDS, load)
-            ui.timer(0.1, load_agent_once, once=True)
 
 
-def _datadog_links(inc: dict[str, Any]) -> list[tuple[str, str, str]]:
-    """Link Datadog cua chinh ho so; moi link chi co khi co ID that."""
-    links = [*_monitor_links(inc, False), *_workflow_links(inc, False), *_logs_link(inc)]
-    traces = _trace_links(inc)
-    links += traces[:5]
-    links += [link for link in metric_links(inc) if not link[0].startswith("Dashboard")]
-    dash = dashboard_window_link(inc)
-    if dash:
-        links.append(dash)
-    return links
+def _local_links(inc: dict[str, Any]) -> list[tuple[str, str, str]]:
+    return []
 
 
 def _window_query(inc: dict[str, Any]) -> str:
-    """from_ts/to_ts cua khung gio su co cho link Datadog; rong neu chua ro moc mo ho so."""
+    """from_ts/to_ts cua khung gio su co cho link bộ giám sát SMIOT; rong neu chua ro moc mo ho so."""
     window = metric_window(inc)
     return f"from_ts={_epoch_ms(window[0])}&to_ts={_epoch_ms(window[1])}&live=false" if window else ""
 
@@ -1772,57 +1632,14 @@ def _monitor_missing(dd: dict[str, Any] | None) -> bool:
     return (dd or {}).get("reason") == "monitor_not_found"
 
 
-def _datadog_nav(inc: dict[str, Any], st: dict[str, Any], dd: dict[str, Any] | None = None
+def _local_nav(inc: dict[str, Any], st: dict[str, Any], dd: dict[str, Any] | None = None
                  ) -> list[tuple[str, str, str | None]]:
-    """Thẻ điều hướng tới đúng tài nguyên Datadog của hồ sơ. url None = chưa có ID thật hoặc không còn trên Datadog."""
-    cards: list[tuple[str, str, str | None]] = []
-    monitor = _monitor_id(inc, False)
-    window = _window_query(inc)
-    if monitor and _monitor_missing(dd):
-        cards.append(("Xem monitor", f"ID {monitor} không có trong tổ chức Datadog đang dùng", None))
-        cfg_monitor = _case_config(inc).get("monitor_id")
-        if cfg_monitor and str(cfg_monitor) != monitor:
-            cards.append(("Monitor hiện hành của ca (cấu hình ca)",
-                          "Không phải monitor của hồ sơ này; chỉ để xem ca đang được giám sát thế nào",
-                          f"{DD_BASE}/monitors/{quote(str(cfg_monitor))}"))
-    else:
-        cards.append(("Xem monitor",
-                      f"Trạng thái và lịch sử cảnh báo của monitor {monitor}, đúng khung giờ sự cố" if monitor
-                      else "Hồ sơ chưa ghi monitor",
-                      f"{DD_BASE}/monitors/{quote(monitor)}" + (f"?{window}" if window else "") if monitor else None))
-    workflow = _workflow_id(inc, False)
-    execution = inc.get("last_workflow_execution_id")
-    if workflow and execution:
-        cards.append(("Xem lần chạy workflow", "Từng bước workflow đã chạy cho hồ sơ này",
-                      f"{DD_BASE}/workflow/{quote(workflow)}?instance={quote(str(execution))}"))
-    elif workflow:
-        cards.append(("Xem lịch sử workflow",
-                      f"Các lần chạy của workflow {_short(workflow, 8)}. Hồ sơ này chưa ghi lần chạy nào.",
-                      f"{DD_BASE}/workflow/{quote(workflow)}"))
-    else:
-        cards.append(("Workflow", "Hồ sơ chưa ghi workflow", None))
-    logs = _logs_link(inc)
-    cards.append(("Tìm log của sự cố",
-                  "Log có mã sự cố trong đúng khung giờ của sự cố" if logs else "Hồ sơ chưa có mã sự cố",
-                  logs[0][1] if logs else None))
-    for name, url, note in metric_links(inc):
-        if name.startswith("Dashboard"):
-            continue
-        cards.append((f"Xem metric {name}", note, url))
-    traces = _trace_links(inc)
-    if traces:
-        cards.append(("Mở trace APM", f"Đường đi của yêu cầu, trace {_short(traces[0][2], 6)}", traces[0][1]))
-    else:
-        cards.append(("Trace APM", "Hồ sơ chưa ghi trace_id, nên không có trace để mở", None))
-    dash = dashboard_window_link(inc)
-    cards.append(("Dashboard vận hành", "Dashboard SMIOT đúng khung giờ của sự cố" if dash else "Chưa xác định khung giờ",
-                  dash[1] if dash else None))
-    return cards
+    return []
 
 
 def _nav_grid(inc: dict[str, Any], st: dict[str, Any], dd: dict[str, Any] | None = None) -> None:
     with ui.element("div").classes("dd-grid"):
-        for title, desc, url in _datadog_nav(inc, st, dd):
+        for title, desc, url in _local_nav(inc, st, dd):
             if url:
                 card = ui.element("a").classes("dd-card").props(
                     f'href="{html.escape(url, quote=True)}" target="_blank" rel="noopener"')
@@ -1832,7 +1649,7 @@ def _nav_grid(inc: dict[str, Any], st: dict[str, Any], dd: dict[str, Any] | None
                 ui.label(title).classes("dd-card-t")
                 ui.label(desc).classes("dd-card-d")
                 if url:
-                    ui.label("Mở trong Datadog ↗").classes("dd-card-go")
+                    ui.label("Xem bằng chứng").classes("dd-card-go")
 
 
 def _clip(text: Any, limit: int = 160) -> str:
@@ -1841,7 +1658,7 @@ def _clip(text: Any, limit: int = 160) -> str:
 
 
 def _dd_note(reason: Any) -> None:
-    """Mot dong thong diep trung thuc cho mot phan Datadog khong doc duoc (theo bang dd_state)."""
+    """Mot dong thong diep trung thuc cho mot phan bộ giám sát SMIOT khong doc duoc (theo bang dd_state)."""
     title, detail, _action = dd_state(reason)
     ui.label(f"{title}. {detail}").classes("sm-note")
 
@@ -1852,103 +1669,42 @@ def _verification_of(inc: dict[str, Any]) -> dict[str, Any] | None:
 
 def _phase_detect(inc: dict[str, Any], dd: dict[str, Any] | None, st: dict[str, Any], events: list[dict[str, Any]],
                   impact: dict[str, Any]) -> None:
-    monitor = _monitor_id(inc, False)
-    top = (dd or {}).get("reason")
     fetched = (dd or {}).get("fetched_at")
-    keys_missing = dd_reason(top) == "keys_missing" if top else False
-    note = (f"Đọc từ Datadog (chỉ đọc) lúc {fmt_time(fetched, with_date=False)}" if fetched and not keys_missing
-            else "Datadog (chưa đọc được)")
-    with phase_block(1, "Phát hiện", "datadog", note=note, has_evidence=st["has"][0]):
-        if dd is None:
-            state_panel("stale", "Chưa đọc được Datadog", "Các link bên dưới vẫn mở đúng tài nguyên.")
-        elif keys_missing:
-            dd_state_panel("keys_missing")
+    note = f"MongoDB · đọc lúc {fmt_time(fetched)}" if fetched else "MongoDB · bộ giám sát nội bộ"
+    with phase_block(1, "Phát hiện", "local", note=note, has_evidence=st["has"][0]):
+        if not dd or not dd.get("available"):
+            state_panel("stale", "Chưa đọc được bộ giám sát", str((dd or {}).get("reason") or "Kiểm tra kết nối MongoDB."))
+        facts([("Điều kiện phát hiện", kind_name(inc.get("kind"))),
+               ("Bộ phát hiện", inc.get("detected_by") or inc.get("source") or "Chưa ghi nguồn phát hiện"),
+               ("Bắt đầu lỗi", fmt_time(impact.get("fault_started_at") or inc.get("fault_started_at"))),
+               ("Mở hồ sơ lúc", fmt_time(inc.get("opened_at"))),
+               ("Phát hiện lúc", fmt_time(inc.get("detected_at"))),
+               ("Mở bởi", inc.get("opened_by"))])
         with ui.element("div").classes("inc-two"):
-            # Trai: the monitor, tach hai mốc thoi gian khac nhau
             with ui.element("div").classes("inc-card"):
-                _block_title("Monitor của hồ sơ")
+                _block_title("Trạng thái được ghi nhận")
+                state = (dd or {}).get("monitor_state")
+                status_chip(_monitor_level(state), _state_vi(state) if state else "Chưa có kết quả")
                 ver = _verification_of(inc)
-                recorded = None
-                if ver and str(ver.get("monitor_state") or "").strip():
-                    at = _hhmm(verified_at_of(inc, ver))
-                    recorded = f"{str(ver['monitor_state']).strip()} (lúc {at or 'chưa ghi giờ'})"
-                facts([("Tên monitor", (dd or {}).get("monitor_name") or None),
-                       ("Mã monitor", monitor or "Hồ sơ chưa ghi monitor"),
-                       ("Lúc xác minh phục hồi (bản ghi MongoDB)", recorded)])
-                query = (dd or {}).get("monitor_query")
-                if query:
-                    ui.label("Điều kiện cảnh báo (Datadog)").classes("sm-fact-k")
-                    ui.label(_clip(query)).classes("sm-code").tooltip(str(query))
-                ui.label("Hiện tại (Datadog)").classes("sm-fact-k").style("margin-top:8px")
-                if dd and dd.get("available"):
-                    with ui.element("div").classes("sm-inline"):
-                        status_chip(_monitor_level(dd.get("monitor_state")), str(dd.get("monitor_state") or "UNKNOWN"))
-                        if dd.get("overall_state_modified"):
-                            ui.label(f"đổi lần cuối {fmt_time(dd['overall_state_modified'])}").classes("sm-note")
-                elif _monitor_missing(dd):
-                    status_chip("stale", f"ID {monitor} không có trong tổ chức Datadog đang dùng")
-                elif not monitor:
-                    status_chip("none", "Hồ sơ chưa ghi monitor")
-                else:
-                    status_chip("none", dd_state(top)[0] if top else "Chưa đọc được")
-                thresholds = (dd or {}).get("thresholds") or {}
-                if thresholds:
-                    ui.label("Ngưỡng: " + ", ".join(f"{k} {v}" for k, v in thresholds.items())).classes("sm-note")
-            # Phai: metric phat hien
+                if ver:
+                    source_note("Xác minh gần nhất: " + format_recovery_evidence(ver, inc.get("kind")))
             with ui.element("div").classes("inc-card"):
-                _block_title("Metric phát hiện (Datadog)")
+                _block_title("Số đo phát hiện nội bộ")
                 opts = dd_metric_options(inc, dd)
                 if opts is not None:
                     ui.echart(opts).classes("sm-chart").style("height:210px")
-                    source_note(f"Datadog metric {dd.get('metric')}, {len(dd.get('series') or [])} điểm, giờ Việt Nam. "
-                                "Vạch đứt: các mốc của hồ sơ.")
-                elif dd and dd.get("metric_error"):
-                    if not keys_missing:
-                        _dd_note(dd["metric_error"])
-                elif dd and dd.get("metric"):
-                    window = metric_window(inc)
-                    span = (f"{fmt_time(window[0], with_date=False)}–{fmt_time(window[1], with_date=False)} "
-                            f"ngày {window[0].astimezone(VN_TZ).strftime('%d/%m')}") if window else "khung giờ của sự cố"
-                    ui.label(f"Datadog không có điểm metric trong khung {span}.").classes("sm-note")
-                elif dd is not None and not keys_missing:
-                    ui.label("Loại sự cố này chưa có metric phát hiện được cấu hình.").classes("sm-note")
+                    source_note(f"MongoDB local_metric_samples · {(dd or {}).get('metric')} · {len((dd or {}).get('series') or [])} điểm. Giờ Việt Nam.")
                 else:
-                    ui.label("Chưa có số liệu metric từ Datadog (xem thông báo ở đầu pha).").classes("sm-note")
-        # Su kien monitor
-        if not keys_missing:
-            _block_title("Datadog đã báo")
-        if dd and dd.get("events"):
-            _table(["Lúc", "Sự kiện monitor"], [[fmt_time(e["ts"]), e["title"]] for e in dd["events"]], 420)
-        elif dd and dd.get("events_error"):
-            if not keys_missing:
-                _dd_note(dd["events_error"])
-        elif dd and monitor and "events" in dd:
-            ui.label("Datadog không có sự kiện monitor trong khung giờ này.").classes("sm-note")
-        elif not monitor:
-            _missing("monitor")
-        facts([
-            ("Bắt đầu lỗi", fmt_time(impact.get("fault_started_at") or inc.get("fault_started_at"))),
-            ("Mở hồ sơ lúc", fmt_time(inc.get("opened_at"))),
-            ("Phát hiện lúc", fmt_time(inc.get("detected_at"))),
-            ("Mở bởi", inc.get("opened_by")),
-        ])
-        findings = [e for e in events if e.get("kind") == "telemetry_finding"]
-        if findings:
-            _block_title("Phát hiện của bộ phân tích")
-            _table(["Lúc", "Nội dung"], [[fmt_time(e.get("ts")), str(e.get("summary") or "")] for e in findings[:10]], 420)
-        with ui.element("div").classes("inc-links"):
-            window = _window_query(inc)
-            if monitor and not _monitor_missing(dd):
-                ext_link("Mở monitor đúng khung giờ ↗", f"{DD_BASE}/monitors/{quote(monitor)}" + (f"?{window}" if window else ""))
-            elif _monitor_missing(dd) and _case_config(inc).get("monitor_id"):
-                ext_link("Monitor hiện hành của ca (cấu hình ca) ↗",
-                         f"{DD_BASE}/monitors/{quote(str(_case_config(inc)['monitor_id']))}")
-            wf = _workflow_id(inc, False)
-            if wf:
-                ext_link("Mở workflow Datadog ↗", f"{DD_BASE}/workflow/{quote(wf)}")
-            explorer = [link for link in metric_links(inc) if not link[0].startswith("Dashboard")]
-            if explorer:
-                ext_link("Mở metric trong Explorer ↗", explorer[0][1])
+                    state_panel("empty", "Chưa có mẫu metric trong khung sự cố", "Các lần đo mới được ghi từ bộ giám sát SMIOT. Không tạo số liệu thay thế cho lịch sử.")
+        findings = [e for e in events if e.get("kind") in {"telemetry_finding", "detected", "supervisor_detected"}]
+        observed = (dd or {}).get("events") or []
+        _block_title("Nhật ký phát hiện")
+        rows = [[fmt_time(e.get("ts")), str(e.get("summary") or e.get("title") or "")] for e in findings[:20]]
+        rows += [[fmt_time(e.get("ts")), str(e.get("title") or e.get("message") or "")] for e in observed[:20]]
+        if rows:
+            _table(["Lúc", "Nội dung"], rows, 420)
+        else:
+            ui.label("Chưa có nhật ký phát hiện khớp mã sự cố này.").classes("sm-note")
 
 
 def _phase_investigate(inc: dict[str, Any], tl: dict[str, Any], dd: dict[str, Any] | None, st: dict[str, Any],
@@ -1957,22 +1713,22 @@ def _phase_investigate(inc: dict[str, Any], tl: dict[str, Any], dd: dict[str, An
     has_farm = bool(farm_key) and farm_key != "_system"
     top = (dd or {}).get("reason")
     keys_missing = dd_reason(top) == "keys_missing" if top else False
-    with phase_block(2, "Điều tra", "mixed", note="Datadog (log, trace, workflow) · bối cảnh MongoDB",
+    with phase_block(2, "Điều tra", "mixed", note="Nhật ký nội bộ · lần chạy phục hồi · bối cảnh MongoDB",
                      has_evidence=st["has"][2] or st["has"][1]):
         runs = len(st["observations"]) or (1 if inc.get("last_workflow_execution_id") else 0)
         result_label, result_code = disposition_label(inc.get("last_workflow_disposition"))
         logs = (dd or {}).get("logs")
         if isinstance(logs, list):
-            log_meta = "Datadog, khớp mã sự cố" + (", còn nữa" if dd.get("logs_more") else "")
+            log_meta = "bộ giám sát SMIOT, khớp mã sự cố" + (", còn nữa" if dd.get("logs_more") else "")
         elif dd and dd.get("logs_error"):
             log_meta = dd_state(dd["logs_error"])[0]
         else:
-            log_meta = "Chưa đọc được Datadog"
+            log_meta = "Chưa đọc được bộ giám sát SMIOT"
         with stats():
             stat("Log khớp đúng mã sự cố", len(logs) if isinstance(logs, list) else None, None, log_meta)
-            stat("Trace gắn đúng mã sự cố", len(st["traces"]) if st["traces"] else 0, None,
-                 "trace_id ghi trong hồ sơ" if st["traces"] else "Chưa có trace_id liên kết; trace cùng giờ chỉ là bối cảnh")
-            stat("Workflow ghi trong hồ sơ", runs if runs else 0, None,
+            stat("Dấu vết thực thi khớp sự cố", len(st["traces"]) if st["traces"] else 0, None,
+                 "Bản ghi thực thi nội bộ" if st["traces"] else "Chưa ghi dấu vết thực thi nội bộ")
+            stat("Lần chạy xử lý trong hồ sơ", runs if runs else 0, None,
                  f"workflow {_short(_workflow_id(inc, False) or '', 8)}" if _workflow_id(inc, False)
                  else "Hồ sơ chưa ghi workflow")
             latest_run = st["observations"][-1] if st["observations"] else {}
@@ -1983,7 +1739,7 @@ def _phase_investigate(inc: dict[str, Any], tl: dict[str, Any], dd: dict[str, An
                  None, latest_code or ("Chưa có lần chạy" if not runs else None))
         # Log
         if not keys_missing:
-            _block_title("Log gần nhất có mã sự cố (Datadog)")
+            _block_title("Log gần nhất có mã sự cố (bộ giám sát SMIOT)")
         if isinstance(logs, list) and logs:
             _table(["Lúc", "Service", "Nội dung"], [[fmt_time(row["ts"]), row["service"] or "—", row["message"]]
                                                    for row in logs], 460)
@@ -1991,27 +1747,22 @@ def _phase_investigate(inc: dict[str, Any], tl: dict[str, Any], dd: dict[str, An
             if logs_url:
                 ext_link("Xem tất cả log ↗", logs_url)
         elif isinstance(logs, list):
-            ui.label("Datadog chưa có log chứa đúng mã sự cố trong khung giờ này; không dùng log cùng giờ để thay thế.").classes("sm-note")
+            ui.label("bộ giám sát SMIOT chưa có log chứa đúng mã sự cố trong khung giờ này; không dùng log cùng giờ để thay thế.").classes("sm-note")
         elif dd and dd.get("logs_error") and not keys_missing:
             _dd_note(dd["logs_error"])
-        # Trace
         if st["traces"]:
-            _block_title("Trace APM")
-            _table(["Trace", "Mở"], [[_short(str(t), 8), (lambda t=t: ext_link("Mở trace ↗", f"{DD_BASE}/apm/trace/{quote(str(t))}"))]
-                                     for t in st["traces"][:5]], 320)
-            if len(st["traces"]) > 5:
-                ui.label(f"Hiện 5 trong {len(st['traces'])} trace.").classes("sm-note")
-        else:
-            ui.label("Chưa có trace_id gắn đúng mã sự cố; các trace cùng khung giờ chỉ là bối cảnh điều tra.").classes("sm-note")
+            _block_title("Dấu vết thực thi nội bộ")
+            ui.label(", ".join(str(t) for t in st["traces"][:10])).classes("sm-code")
+            source_note("Nguồn MongoDB local_trace_spans, khớp mã sự cố.")
         # Workflow
         if st["observations"]:
-            _block_title("Các lần chạy workflow đã ghi")
+            _block_title("Các lần chạy xử lý đã ghi")
             rows_out = []
             for o in st["observations"][-10:]:
                 def run_link(o=o):
                     wf, ex = o.get("workflow_id"), o.get("execution_id")
                     if wf and ex:
-                        ext_link(_short(str(ex), 8), f"{DD_BASE}/workflow/{quote(str(wf))}?instance={quote(str(ex))}")
+                        pass  # historical external navigation retired
                     else:
                         ui.label("—")
                 code = o.get("disposition") or o.get("decision_code")
@@ -2033,9 +1784,9 @@ def _phase_investigate(inc: dict[str, Any], tl: dict[str, Any], dd: dict[str, An
             if has_farm:
                 ui.link("Mở farm", f"/?farm={quote(str(farm_key), safe='')}").classes("sm-link").style("margin-top:6px;display:inline-block")
             chart = measure_chart_options(inc, events, dd=dd)
-            _block_title("Độ ẩm đất quanh thời điểm sự cố: MongoDB (xanh) và Datadog (tím)")
+            _block_title("Độ ẩm đất quanh thời điểm sự cố (MongoDB)")
             if chart is None:
-                if not has_farm and kind == "service_down":
+                if not has_farm and inc.get("kind") == "service_down":
                     ui.label("Không áp dụng biểu đồ độ ẩm đất cho sự cố dịch vụ toàn hệ thống.").classes("sm-note")
                 else:
                     _missing("mẫu số đo trong cửa sổ sự cố")
@@ -2044,10 +1795,10 @@ def _phase_investigate(inc: dict[str, Any], tl: dict[str, Any], dd: dict[str, An
                 soil = (dd or {}).get("soil_series")
                 source_note(f"MongoDB, telemetry (độ ẩm đất), {len(st['points'])} mẫu, từ {fmt_time(tl.get('window_start'))} "
                             f"đến {fmt_time(tl.get('window_end'))}, giờ Việt Nam. Dải cam: từ lúc lỗi đến lúc phục hồi hoặc hiện tại; "
-                            f"dải xám: thiếu mẫu. Thiết bị ảo." + (f" Datadog: {len(soil)} điểm." if soil else ""))
+                            f"dải xám: thiếu mẫu. Thiết bị ảo." + (f" bộ giám sát SMIOT: {len(soil)} điểm." if soil else ""))
             soil_query = (dd or {}).get("soil_query")
-            if soil_query and not (dd or {}).get("soil_series"):
-                ui.label("Datadog không có điểm độ ẩm đất trong khung giờ của sự cố này; chỉ vẽ dữ liệu MongoDB.").classes("sm-note")
+            if has_farm and soil_query and not (dd or {}).get("soil_series"):
+                ui.label("bộ giám sát SMIOT không có điểm độ ẩm đất trong khung giờ của sự cố này; chỉ vẽ dữ liệu MongoDB.").classes("sm-note")
             elif dd and dd.get("soil_error") and not keys_missing:
                 _dd_note(dd["soil_error"])
             chart_data = build_impact_chart_data(inc, events, impact)
@@ -2056,15 +1807,13 @@ def _phase_investigate(inc: dict[str, Any], tl: dict[str, Any], dd: dict[str, An
                     stat(card["label"], card["value"], (card.get("unit") or "").strip() or None, card.get("note") or None)
             with ui.expansion("Chất lượng dữ liệu theo phút").classes("w-full"):
                 _quality_chart(chart_data["quality"])
-        _block_title("Mở trong Datadog")
-        _nav_grid(inc, st, dd)
 
 
 def _phase_respond(inc: dict[str, Any], st: dict[str, Any], events: list[dict[str, Any]], impact: dict[str, Any],
                    rec: dict[str, Any]) -> None:
     level, label, reason = st["verdict"]
     kind = inc.get("kind")
-    with phase_block(3, "Phản ứng", "mongo", note="workflow Datadog quyết định · MongoDB ghi nhận",
+    with phase_block(3, "Phản ứng", "mongo", note="Bộ phục hồi SMIOT thực thi · MongoDB ghi nhận",
                      has_evidence=st["has"][3] or st["has"][4]):
         # Quyet dinh
         _block_title("Quyết định")
@@ -2104,11 +1853,12 @@ def _phase_respond(inc: dict[str, Any], st: dict[str, Any], events: list[dict[st
                     ui.label(_short(cmd["command_id"], 10)).classes("sm-id").tooltip(cmd["command_id"])
                 command_chain(cmd["status"], sent_at=cmd["sent_at"], acked_at=cmd["acked_at"],
                               verified_at=cmd["verified_at"],
+                              ack_label="Máy chủ xác nhận thực thi" if kind == "service_down" else "Thiết bị đã ACK",
                               verify_hint="Không có bước đọc lại riêng cho lệnh này" if is_hold else None)
         for text in command_explanations(st["commands"], events, st["verdict"]):
             ui.label(text).classes("sm-note")
         if st["commands"]:
-            source_note("MongoDB, action_ledger và scenario_run_events của riêng hồ sơ này. ACK không đồng nghĩa đã xác minh kết quả. Thiết bị ảo.")
+            source_note("MongoDB action_ledger của sự cố. Xác nhận thực thi bằng trạng thái tiến trình; xác minh phục hồi bằng HTTP và dữ liệu mới." if kind == "service_down" else "MongoDB, action_ledger và scenario_run_events của riêng hồ sơ này. ACK không đồng nghĩa đã xác minh kết quả. Thiết bị ảo.")
 
         # Bang chung phuc hoi
         _block_title("Bằng chứng phục hồi")
@@ -2290,9 +2040,9 @@ def _render(tl: dict[str, Any], dd: dict[str, Any] | None = None, refresh=None) 
     with slot:
         status_chip(level, label).tooltip(reason)
         if _monitor_missing(dd):
-            status_chip("stale", "Monitor của hồ sơ không còn trên Datadog")
-        elif _monitor_id(inc, False):
-            status_chip("info", "Giám sát bởi Datadog")
+            status_chip("stale", "Chưa có kết quả giám sát nội bộ")
+        elif dd and dd.get("available"):
+            status_chip("info", "Giám sát nội bộ")
         if tl.get("synthetic"):
             status_chip("sim", "diễn tập")
         case_number = case_for_kind(kind)

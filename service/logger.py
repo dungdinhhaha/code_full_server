@@ -105,13 +105,19 @@ def log_incident_event(
 
     event = {
         "timestamp": datetime.now(timezone.utc).isoformat(timespec="milliseconds").replace("+00:00", "Z"),
-        "service": os.getenv("DD_SERVICE", "smiot-smart-farm"),
-        "env": os.getenv("DD_ENV", "demo"),
+        "service": os.getenv("SMIOT_SERVICE_NAME", "smiot-smart-farm"),
+        "env": os.getenv("SMIOT_ENV", "demo"),
         "event": "smiot_incident_event",
         "kind": str(kind),
         "incident": {"id": str(incident_id)} if incident_id else None,
         "farm": {"key": str(farm_key)},
-        "node": {"id": int(node_id)},
+        "node": {"id": node_id},
         **fields,
     }
     logger.info(json.dumps(event, ensure_ascii=False, separators=(",", ":"), default=str))
+    from service.local_observability import record_local
+    record_local("local_incident_logs", {"incident_id": str(incident_id) if incident_id else None,
+        "kind": str(kind), "farm_key": farm_key, "node_id": node_id,
+        "message": json.dumps(event, ensure_ascii=False, default=str), "source": "smiot_local"})
+
+

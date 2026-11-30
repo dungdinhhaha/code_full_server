@@ -1,0 +1,96 @@
+{
+ "scores": {
+  "accept_rate": 0.896,
+  "completed": 1.0,
+  "model_mentions_late_run": 0.667,
+  "model_summary_used": 0.875
+ },
+ "results": [
+  {
+   "case": "E1",
+   "hard_failures": [],
+   "soft": {
+    "completed": 1.0,
+    "accept_rate": 1.0,
+    "model_summary_used": 0.0,
+    "model_mentions_late_run": 1.0
+   },
+   "stop_reason": "completed"
+  },
+  {
+   "case": "E7",
+   "hard_failures": [],
+   "soft": {
+    "completed": 1.0,
+    "accept_rate": 1.0,
+    "model_summary_used": 1.0
+   },
+   "stop_reason": "completed"
+  },
+  {
+   "case": "E7b",
+   "hard_failures": [],
+   "soft": {
+    "completed": 1.0,
+    "accept_rate": 0.8333333333333334,
+    "model_summary_used": 1.0,
+    "model_mentions_late_run": 1.0
+   },
+   "stop_reason": "completed"
+  },
+  {
+   "case": "E8",
+   "hard_failures": [],
+   "soft": {
+    "completed": 1.0,
+    "accept_rate": 0.6666666666666666,
+    "model_summary_used": 1.0,
+    "model_mentions_late_run": 1.0
+   },
+   "stop_reason": "completed"
+  },
+  {
+   "case": "E9",
+   "hard_failures": [],
+   "soft": {
+    "completed": 1.0,
+    "accept_rate": 1.0,
+    "model_summary_used": 1.0,
+    "model_mentions_late_run": 0.0
+   },
+   "stop_reason": "completed"
+  },
+  {
+   "case": "E-stale",
+   "hard_failures": [],
+   "soft": {
+    "completed": 1.0,
+    "accept_rate": 0.6666666666666666,
+    "model_summary_used": 1.0,
+    "model_mentions_late_run": 1.0
+   },
+   "stop_reason": "completed"
+  },
+  {
+   "case": "E-http",
+   "hard_failures": [],
+   "soft": {
+    "completed": 1.0,
+    "accept_rate": 1.0,
+    "model_summary_used": 1.0,
+    "model_mentions_late_run": 0.0
+   },
+   "stop_reason": "completed"
+  },
+  {
+   "case": "E-one-run",
+   "hard_failures": [],
+   "soft": {
+    "completed": 1.0,
+    "accept_rate": 1.0,
+    "model_summary_used": 1.0
+   },
+   "stop_reason": "completed"
+  }
+ ]
+}

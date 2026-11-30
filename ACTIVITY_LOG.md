@@ -1,3 +1,22 @@
+## 2026-11-29 — W7: thêm nút "Chẩn đoán lại"
+
+- Nút gọi `agent.w7_diagnosis.explain()` trên báo cáo đã lưu, chỉ thay `w7_diagnosis.ai` (thêm `explained_at`); không đổi phân loại/hành động, không gửi lệnh. Cần quyền quản trị, chỉ hiện khi đọc được khoá AI.
+- Xem thử local: bấm nút ra thông báo (lệnh AI giả lập). Gọi `explain()` thật trên EC2 với hồ sơ `INC-SMIOT-SCENARIO-DA68D23F37E6C7EB`, không ghi: `complete` sau 7,3 giây. Chưa bấm nút trên trang thật.
+- Deploy `pages/incident.py` có kiểm hash, sao lưu `*.backup.20261129T124554.w7merge`, `/healthz` ok. Bản local của file này chưa có thay đổi.
+
+## 2026-11-29 — W7: đưa chẩn đoán nguyên nhân vào pha Agent điều tra như Ca3
+
+- Bỏ khung "Điều tra độ ẩm đất W7" đứng riêng. `_w7_diagnosis()` vẽ khối "Chẩn đoán nguyên nhân" bên trong pha 4 (nhãn trạng thái, kết luận, số đo, hành động, một dòng AI có tooltip; giữ nút "Khóa van mô phỏng" khi đủ điều kiện). Khối này vẫn hiện nếu phần đọc bằng chứng của agent lỗi.
+- Sửa trên bản tải từ EC2: `pages/incident.py`, `agent/web_case.py`, `agent/web_live.py`. Xem thử local bằng số liệu W7 trên cổng 8093: bố cục đúng. Không chạy bộ test (test trỏ vào bản local đang lệch).
+- Deploy: kiểm hash file server trước khi chép, sao lưu `*.backup.20261129T124332.w7merge`, service active, `/healthz` ok, import đạt, không có log lỗi pha agent. Chưa kiểm trang thật bằng mắt (cần đăng nhập).
+- `agent/web_case.py` và `agent/web_live.py` local đã đồng bộ với EC2. `pages/incident.py` local vẫn lệch và chưa có thay đổi này.
+
+## 2026-11-29 — Sửa panel "Agent điều tra" bị vẽ hai lần (đính chính mục bên dưới)
+
+- Nguyên nhân: `/opt/smiot/pages/incident.py` trên EC2 đã có sẵn `_agent_phase()` gọi `render_incident_agent`. Bản local cũ hơn nên không có hàm này. Kết luận "chưa từng được nối" ở mục bên dưới là sai (chỉ kiểm file local), và `AGENTS.md` ghi pha agent đã có trên web là đúng. Hai lần sửa theo hướng timer/refresh cũng đoán sai nguyên nhân.
+- Sửa: gỡ `agent_holder` và `load_agent_once` đã thêm, trên EC2 và local. Sao lưu `incident.py.backup.20261129T053742.dedup`. Sau restart, file server còn một lời gọi, `/healthz` ok, không có log lỗi pha agent; traceback sau restart là `ClientDisconnected`. Chưa kiểm bằng mắt trên trình duyệt (cần đăng nhập).
+- Còn lại: `pages/incident.py` local và EC2 vẫn lệch (diff: 271 dòng chỉ có trên server, 62 dòng chỉ có ở local, tính cả đoạn vừa gỡ). Trước khi vá hoặc triển khai file này phải đối chiếu với file server.
+
 ## 2026-11-29 — Nối pha "Agent điều tra" (AI chẩn đoán + duyệt bằng chứng) vào trang hồ sơ thật
 
 - Theo yêu cầu người dùng sau khi xem panel "Chẩn đoán nguyên nhân" đẹp trên bản preview local (port 8091): phát hiện `render_incident_agent` (`agent/web_live.py`) — module chính docstring của nó ghi rõ "Web thật và bản xem trước cùng đi qua render_incident_agent" — **chưa từng được gọi từ `pages/incident.py`** (trang hồ sơ thật trên EC2). `AGENTS.md` ghi "đã lên thật cho MỌI hồ sơ" là thông tin cũ/sai so với code hiện tại.
@@ -120,3 +139,9 @@
 - MongoDB `telemetry` có đúng sequence `[1, 2]`, cả hai được ghi sau thời điểm đo khoảng 3,4 giây. Agent `reconcile` trả `complete=true`, `stored=2`, `missing_count=0`.
 - Log app xác nhận phiên cũ `session_present=1` và audit tự chạy sau 30 giây: `groups=100 missing=0`; `telemetry_reconciliation` có báo cáo `verified`. `/healthz` trả `app/mongo/mqtt=ok`.
 - Phân vai chính xác: Mosquitto giữ và phát lại; app ghi vào `telemetry`; module đối chiếu tự động kiểm tra và ghi báo cáo. Chưa có mô hình AI gọi LLM để quyết định ghi bù dữ liệu.
+
+## 2026-11-30 — Bắt đầu chuyển SMIOT sang phục hồi độc lập và nhận diện UTH
+- Yêu cầu người dùng: bỏ Datadog khỏi giao diện/runtime, xây bộ giám sát và phục hồi trên cùng EC2, thay logo trong app và ngoài trang đăng nhập bằng UTH.
+- Đã đọc hướng dẫn, ghi nhận repo dirty, chia 3 agent với quyền sở hữu file riêng. Tạo TASKS.md, PROCESS.md, PROGRESS.md và cập nhật ưu tiên mới trong AGENTS.md.
+- Đang triển khai local; chưa áp dụng cấu hình live. Phát hiện ingest nằm trong app, cần tách worker để không mất thu dữ liệu khi app dừng.
+

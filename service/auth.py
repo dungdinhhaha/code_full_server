@@ -408,7 +408,19 @@ def _telemetry_doc(farm_key, table, measurement, readings, extra=None, source_me
             meta["source"] = source["source"]
     received_at = _ts_time(source.get("app_received_at")) if source.get("app_received_at") else None
     doc={"timestamp":received_at or datetime.now(timezone.utc),"meta":meta,"readings":readings,"source":source}
-    _ts_collection().insert_one(doc)
+    telemetry = _ts_collection()
+    # MQTT QoS 1 may redeliver after reconnect. Dedupe each channel of a
+    # device sample independently, so a partial prior write can still finish.
+    message_id = source.get("message_id")
+    if message_id:
+        identity = {"meta.farm_key": farm_key, "meta.source_table": table,
+                    "meta.measurement_type": measurement, "source.message_id": message_id,
+                    "readings": readings}
+        if "node_id" in meta:
+            identity["meta.node_id"] = meta["node_id"]
+        if telemetry.find_one(identity, {"_id": 1}) is not None:
+            return
+    telemetry.insert_one(doc)
 def _history(table,farm_key,start_date,end_date,measurement=None,node_id=None):
     q={"meta.farm_key":farm_key,"meta.source_table":{"$in":[table,table+'_live']},"timestamp":{"$gte":_ts_time(start_date+" 00:00:00"),"$lte":_ts_time(end_date+" 23:59:59")},"source.demo_seed_version":{"$ne":"smiot-demo-history-v1"}}
     if measurement: q["meta.measurement_type"]=measurement
@@ -448,7 +460,12 @@ def get_telemetry_sensor_history(farm_key: str,start_date: str,end_date: str): r
 def save_telemetry_node(farm_key: str,node_id: int,air_temp: float,air_hum: float,soil_temp: float,soil_hum: float,ec: float,source_metadata: dict = None):
     _telemetry_doc(farm_key,"telemetry_node","node",{"air_temp":air_temp,"air_hum":air_hum,"soil_temp":soil_temp,"soil_hum":soil_hum,"ec":ec},{"node_id":int(node_id)},source_metadata)
 def save_telemetry_water(farm_key: str,ph_val: float,ec_val: float,source_metadata: dict = None): _telemetry_doc(farm_key,"telemetry_water","water",{"ph_val":ph_val,"ec_val":ec_val},source_metadata=source_metadata)
-def save_telemetry_flow(farm_key: str,flow_f1: float,flow_f2: float,flow_t1: float,flow_t2: float,source_metadata: dict = None): _telemetry_doc(farm_key,"telemetry_flow","flow",{"flow_f1":flow_f1,"flow_f2":flow_f2,"flow_t1":flow_t1,"flow_t2":flow_t2},source_metadata=source_metadata)
+def save_telemetry_flow(farm_key: str,flow_f1: float,flow_f2: float,flow_t1: float,flow_t2: float,source_metadata: dict = None,hydraulic_state: dict = None):
+    readings = {"flow_f1":flow_f1,"flow_f2":flow_f2,"flow_t1":flow_t1,"flow_t2":flow_t2}
+    for key in ("pump_line1_on", "pump_line2_on", "valve_open", "pressure_bar", "safe_mode_active"):
+        if isinstance(hydraulic_state, dict) and key in hydraulic_state:
+            readings[key] = hydraulic_state[key]
+    _telemetry_doc(farm_key,"telemetry_flow","flow",readings,source_metadata=source_metadata)
 def get_telemetry_node_history(farm_key: str,start_date: str,end_date: str): return _history("telemetry_node",farm_key,start_date,end_date,"node")
 def get_telemetry_water_history(farm_key: str,start_date: str,end_date: str): return _history("telemetry_water",farm_key,start_date,end_date,"water")
 def get_telemetry_flow_history(farm_key: str,start_date: str,end_date: str): return _history("telemetry_flow",farm_key,start_date,end_date,"flow")

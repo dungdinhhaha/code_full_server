@@ -438,12 +438,12 @@ def _events_query(farm_keys: tuple[str, ...]) -> dict:
         incidents.append(incident)
     status_by_id = {item["incident_id"]: item.get("status") for item in incidents}
 
-    # Review queue: Datadog workflow notices that say a human still has to look
+    # Review queue: Local monitoring notices that say a human still has to look
     # (escalated, waiting for verification) or whose verification is pending.
     # The app stores no separate approval record, so nothing here is approvable.
     pending = []
     cursor = db.notifications.find(
-        {"source": "datadog_workflow", "created_at": {"$gte": since},
+        {"source": {"$in": ["local_supervisor", "local_recovery", "smiot_monitor"]}, "created_at": {"$gte": since},
          "farm_key": {"$in": list(farm_keys) + [None, ""]},
          "$or": [{"workflow_status": {"$in": ["escalated", "pending_verification"]}},
                  {"verification_status": "pending"}]},
@@ -1048,7 +1048,7 @@ def render_review_queue(loaded: dict | None, labels: dict[str, str], can_open: b
         pending = loaded["value"]["pending"]
         if not pending:
             state_panel("empty", "Không có mục nào chờ người xem",
-                        "Không có thông báo Datadog nào ở trạng thái escalated, pending_verification hoặc "
+                        "Không có thông báo bộ giám sát nào ở trạng thái escalated, pending_verification hoặc "
                         "verification pending trong 24 giờ qua. Ứng dụng chưa lưu trạng thái chờ duyệt riêng "
                         "cho operational_decisions nên không có nút duyệt.")
         for group in _visible(groups, "review", expanded):
@@ -1067,7 +1067,7 @@ def render_review_queue(loaded: dict | None, labels: dict[str, str], can_open: b
             _more_button("review", len(groups), expanded, on_expand)
             if can_open:
                 ui.link("Mở trang Sự cố", "/incident").classes("sm-link").style("font-size:12px")
-        source_note("Nguồn: MongoDB notifications (workflow Datadog), đã loại mục có sự cố liên kết đã đóng; "
+        source_note("Nguồn: MongoDB notifications (bộ phục hồi SMIOT), đã loại mục có sự cố liên kết đã đóng; "
                     f"các dòng giống nhau được gộp khi hiển thị. Đọc lúc {fmt_time(loaded.get('read_at'))}.")
 
 

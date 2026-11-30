@@ -577,79 +577,18 @@ refresh_callbacks: Set[Callable] = set()
 
 import time
 
-state = {
-    "system_last_seen": time.time(),
-    # UNKNOWN until a real sample is seen in MongoDB (never assume ONLINE).
-    "node1_status": "UNKNOWN",
-    "node1_air_temp": 30.3,
-    "node1_air_hum": 65.3,
-    "node1_soil_temp": 26.0,
-    "node1_soil_hum": 50.0,
-    "node1_ec": 1.4,
-    "node1_updated": "11:23:15",
+from service.runtime_state import state
+def _read_gateway_receipt():
+    """Persisted arrival time works when MQTT ingestion runs outside the UI process."""
+    from service.mongodb_store import collection
+    row = collection("telemetry").find_one({}, {"timestamp": 1}, sort=[("timestamp", -1)])
+    stamp = (row or {}).get("timestamp")
+    if not isinstance(stamp, datetime):
+        return None
+    stamp = stamp.replace(tzinfo=stamp.tzinfo or timezone.utc)
+    return stamp.timestamp()
 
-    "node2_status": "UNKNOWN",
-    "node2_air_temp": 37.5,
-    "node2_air_hum": 65.1,
-    "node2_soil_temp": 35.7,
-    "node2_soil_hum": 38.2,
-    "node2_ec": 280,
-    "node2_updated": "14:08:28",
 
-    "flow_line1": 0,
-    "flow_line2": 0,
-    "flow_total": 18.33,
-    "flow_updated": "10:48:34",
-    "flow_serial": "1560",
-
-    # EC & pH Sensor Cards State
-    "ec_val": 0.0,
-    "ec_v": 0.0,
-    "ec_raw": 0,
-    "ec_online": 1,
-    "ec_updated": "Chưa cập nhật",
-
-    "ph_val": 7.0,
-    "ph_mv": 0.0,
-    "ph_raw": 0,
-    "ph_online": 1,
-    "ph_updated": "Chưa cập nhật",
-
-    "weather_city": "Thành phố Hồ Chí Minh",
-    "weather_lat": "10.86",
-    "weather_lng": "106.81",
-    "weather_10h_temp": 33.1,
-    "weather_10h_rain": 50,
-    "weather_11h_temp": 33.7,
-    "weather_11h_rain": 49,
-    "weather_12h_temp": 33.7,
-    "weather_12h_rain": 50,
-    "weather_solar": 6401,
-    "weather_eto": 5.74,
-
-    "ai_water_suggest": None,  # None = chưa có dữ liệu/AI lỗi (khác 0 ml hợp lệ)
-    "ai_status": "no_data",  # ok | no_water | no_data | provider_error
-    "ai_reason": "",
-    "van_status": 0,  # 0: Không tưới, 1: Tưới
-    "ai_time": "",  # rỗng = chưa nhận dự đoán nào từ AI (không dùng giờ giả)
-
-    # Inverter State
-    "inv_online": 0,
-    "inv_status": 0,
-    "inv_hz": 0.0,
-    "inv_p_set": 0.0,
-    "inv_p_cur": 0.0,
-    "inv_v_out": 0.0,
-    "inv_i_out": 0.0,
-    "inv_v_in": 0.0,
-    "inv_i_in": 0.0,
-    "inv_kp": 0.0,
-    "inv_ki": 0.0,
-    "inv_kd": 0.0,
-    "inv_updated": "",
-    "inv_has_started": False,
-    "ph_value": 7.0,
-}
 def global_topbar(title, emoji="📊", show_farm_selector=True):
     from pages.home import state
     from service.auth import get_user_farms, FIXED_FARMS, update_user_activity
@@ -719,13 +658,33 @@ def global_topbar(title, emoji="📊", show_farm_selector=True):
                 ui.label("Dữ liệu mô phỏng").classes("sm-chip sim")
             @ui.refreshable
             def system_status_indicator():
-                # Gateway liveness only: derived from the last message the app received.
-                if state.get("system_is_active", True):
-                    ui.label("Gateway đang nhận dữ liệu").classes("sm-chip ok")
+                receipt = state.get("gateway_read_state", "loading")
+                last_seen = state.get("system_last_seen") or 0
+                if receipt == "error":
+                    ui.label("Chưa đọc được trạng thái dữ liệu").classes("sm-chip watch")
+                elif receipt == "loading":
+                    ui.label("Đang kiểm tra dữ liệu").classes("sm-chip none")
+                elif not last_seen:
+                    ui.label("Chưa có dữ liệu thiết bị").classes("sm-chip none")
+                elif 0 <= time.time() - last_seen <= 600:
+                    ui.label("Dữ liệu đang cập nhật").classes("sm-chip ok")
                 else:
-                    ui.label("Gateway mất tín hiệu").classes("sm-chip act")
+                    ui.label("Dữ liệu thiết bị đã cũ").classes("sm-chip act")
+
+            async def refresh_gateway_receipt():
+                from nicegui import run
+                try:
+                    latest = await run.io_bound(_read_gateway_receipt)
+                    state["system_last_seen"] = latest or 0
+                    state["system_is_active"] = bool(latest and 0 <= time.time() - latest <= 600)
+                    state["gateway_read_state"] = "known"
+                except Exception:
+                    state["gateway_read_state"] = "error"
+                system_status_indicator.refresh()
 
             system_status_indicator()
+            ui.timer(0.1, refresh_gateway_receipt, once=True)
+            ui.timer(15, refresh_gateway_receipt)
             client_id = ui.context.client.id
             if client_id not in client_refreshes:
                 client_refreshes[client_id] = []
@@ -865,7 +824,7 @@ def sidebar(active="Home"):
         ("Quan sát", [
             ("ri-home-4-line", "Home", "Tổng quan", "/", True),
             ("ri-radar-line", "Incident", "Sự cố", "/incident", can_manage),
-            ("ri-line-chart-line", "Chart", "Datadog", "/chart", True),
+            ("ri-line-chart-line", "Chart", "Số liệu vận hành", "/chart", True),
             ("ri-table-line", "Data", "Số đo", "/data", True),
         ]),
         ("Điều khiển", [
@@ -885,7 +844,7 @@ def sidebar(active="Home"):
 
     with ui.element("nav").classes("sidebar").props('aria-label="Điều hướng chính"'):
         with ui.element("div").classes("sidebar-logo"):
-            ui.image('/static/logo.png').style("width:30px; height:30px; object-fit: contain; flex:none;")
+            ui.image('/static/uth-logo.png').style("width:64px; height:30px; object-fit:contain; flex:none;").props('alt=UTH')
             with ui.element("div"):
                 ui.label("SMIOT").classes("sm-brand")
                 ui.label("10 nhà màng dưa lưới").classes("sm-brand-sub")
@@ -1064,7 +1023,7 @@ def trang_chu(farm: str | None = None):
     async def check_ui_update():
         import time
         from datetime import datetime
-        last_seen = state.get("system_last_seen", time.time())
+        last_seen = state.get("system_last_seen") or 0
         gateway_timeout = (time.time() - last_seen) > 600
 
         if gateway_timeout:

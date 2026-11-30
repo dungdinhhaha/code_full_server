@@ -1,0 +1,244 @@
+{
+  "impact_check": {"label": "mất dữ liệu", "detail": "Database không có mẫu cảm biến nào từ 23:00:31 đến 23:04:06 ngày 15/11 (214,5 giây). Trong 8 phút trước sự cố, khoảng trống lớn nhất là 15,2 giây. Dữ liệu mô phỏng.", "checked": "Truy vấn chỉ đọc collection telemetry trên EC2 ngày 28/11/2026."},
+ "_about": "Xuat chi doc ngay 28/11/2026 tu ho so ca 3 (du lieu mo phong). Da bo thong tin nguoi dung.",
+ "incident": {
+  "_id": "INC-SMIOT-20261115T160115-FA002A5E",
+  "kind": "service_down",
+  "status": "recovered",
+  "farm_key": "_system",
+  "node_id": null,
+  "synthetic": true,
+  "opened_by": "external_probe",
+  "opened_at": "2026-11-15 16:01:15.198000",
+  "detected_at": "2026-11-15 16:01:15.198000",
+  "fault_started_at": null,
+  "recovered_at": "2026-11-15 16:04:18.205000",
+  "monitor_id": "342585838",
+  "workflow_id": "373ed0c0-4509-4fcd-a067-f54f0becc00e",
+  "recovery_verification": {
+   "http_status": 200,
+   "newest_sample_age_s": 11.3
+  },
+  "timeline": [
+   {
+    "at": "2026-11-15 16:01:15.198000",
+    "event": "opened",
+    "by": "external_probe"
+   },
+   {
+    "at": "2026-11-15 16:04:18.205000",
+    "event": "recovered",
+    "by": "external_probe"
+   }
+  ],
+  "scenario_run_id": null,
+  "lot_id": null,
+  "impact": null,
+  "evidence": {
+   "monitor_ids": [
+    "342585838"
+   ],
+   "workflow_execution_ids": [
+    "00581e83-176a-4512-8eb3-5ea30cc71141",
+    "2d4bef6a-4182-410b-90c7-efe4243affc8"
+   ],
+   "trace_ids": [
+    "4150087931103658355",
+    "6660532583716165330"
+   ],
+   "log_events": [
+    {
+     "event": "workflow_notification",
+     "message_id": "00581e83-176a-4512-8eb3-5ea30cc71141-recovery-verified"
+    },
+    {
+     "event": "workflow_notification",
+     "message_id": "2d4bef6a-4182-410b-90c7-efe4243affc8-recovery-verified"
+    }
+   ],
+   "workflow_observations": [
+    {
+     "workflow_run_id": "00581e83-176a-4512-8eb3-5ea30cc71141",
+     "status": "recovered",
+     "decision_code": "GUARDED_RECOVERY",
+     "action_code": "guarded_app_start_recovered",
+     "verification_status": "passed",
+     "observed_at": "2026-11-15 16:04:12.590000"
+    },
+    {
+     "workflow_run_id": "2d4bef6a-4182-410b-90c7-efe4243affc8",
+     "status": "already_healthy",
+     "decision_code": "GUARDED_RECOVERY",
+     "action_code": "guarded_app_start_already_healthy",
+     "verification_status": "passed",
+     "observed_at": "2026-11-15 16:06:05.822000"
+    }
+   ]
+  }
+ },
+ "workflow_runs": [
+  {
+   "instance_id": "00581e83-176a-4512-8eb3-5ea30cc71141",
+   "workflow_id": "373ed0c0-4509-4fcd-a067-f54f0becc00e",
+   "status": "Success",
+   "start": "2026-11-15T16:03:59.790081Z",
+   "end": "2026-11-15T16:04:12.816689Z",
+   "trigger": {
+    "farm_key": "",
+    "incident_id": "",
+    "monitor_id": "",
+    "node_id": "",
+    "scenario_code": "",
+    "scenario_run_id": ""
+   },
+   "steps": [
+    {
+     "stepName": "Send_command",
+     "stepState": "SUCCEEDED",
+     "startedAt": "2026-11-15T16:04:00.177415Z",
+     "finishedAt": "2026-11-15T16:04:01.280314Z",
+     "outboundBranch": "main"
+    },
+    {
+     "stepName": "wait_for_smiot_health",
+     "stepState": "SUCCEEDED",
+     "startedAt": "2026-11-15T16:04:01.287541Z",
+     "finishedAt": "2026-11-15T16:04:08.534072Z",
+     "outboundBranch": "main"
+    },
+    {
+     "stepName": "verify_smiot_recovery",
+     "stepState": "SUCCEEDED",
+     "startedAt": "2026-11-15T16:04:08.541632Z",
+     "finishedAt": "2026-11-15T16:04:11.153760Z",
+     "outboundBranch": "main"
+    },
+    {
+     "stepName": "classify_smiot_recovery",
+     "stepState": "SUCCEEDED",
+     "startedAt": "2026-11-15T16:04:11.637698Z",
+     "finishedAt": "2026-11-15T16:04:11.805102Z",
+     "outboundBranch": "true"
+    },
+    {
+     "stepName": "notify_verified_smiot_app",
+     "stepState": "SUCCEEDED",
+     "startedAt": "2026-11-15T16:04:11.814441Z",
+     "finishedAt": "2026-11-15T16:04:12.809659Z",
+     "outboundBranch": "main"
+    }
+   ]
+  },
+  {
+   "instance_id": "2d4bef6a-4182-410b-90c7-efe4243affc8",
+   "workflow_id": "373ed0c0-4509-4fcd-a067-f54f0becc00e",
+   "status": "Success",
+   "start": "2026-11-15T16:05:59.316403Z",
+   "end": "2026-11-15T16:06:06.074931Z",
+   "trigger": {
+    "farm_key": "",
+    "incident_id": "",
+    "monitor_id": "",
+    "node_id": "",
+    "scenario_code": "",
+    "scenario_run_id": ""
+   },
+   "steps": [
+    {
+     "stepName": "Send_command",
+     "stepState": "SUCCEEDED",
+     "startedAt": "2026-11-15T16:05:59.740646Z",
+     "finishedAt": "2026-11-15T16:06:01.075248Z",
+     "outboundBranch": "main"
+    },
+    {
+     "stepName": "wait_for_smiot_health",
+     "stepState": "SUCCEEDED",
+     "startedAt": "2026-11-15T16:06:01.083960Z",
+     "finishedAt": "2026-11-15T16:06:02.281050Z",
+     "outboundBranch": "main"
+    },
+    {
+     "stepName": "verify_smiot_recovery",
+     "stepState": "SUCCEEDED",
+     "startedAt": "2026-11-15T16:06:02.291301Z",
+     "finishedAt": "2026-11-15T16:06:04.156267Z",
+     "outboundBranch": "main"
+    },
+    {
+     "stepName": "classify_smiot_recovery",
+     "stepState": "SUCCEEDED",
+     "startedAt": "2026-11-15T16:06:04.683495Z",
+     "finishedAt": "2026-11-15T16:06:04.936492Z",
+     "outboundBranch": "true"
+    },
+    {
+     "stepName": "notify_verified_smiot_app",
+     "stepState": "SUCCEEDED",
+     "startedAt": "2026-11-15T16:06:04.943326Z",
+     "finishedAt": "2026-11-15T16:06:06.057420Z",
+     "outboundBranch": "main"
+    }
+   ]
+  }
+ ],
+ "action_ledger": [],
+ "logs": {
+  "_about": "Tim chi doc ngay 28/11/2026. Noi dung 2 log theo ma su co khong duoc xuat.",
+  "searches": [
+   {
+    "source": "datadog_incident_id",
+    "query": "@incident.id",
+    "from": "2026-11-15T15:46:00Z",
+    "to": "2026-11-15T16:20:00Z",
+    "coverage": "complete",
+    "count": 2
+   },
+   {
+    "source": "datadog_service_window",
+    "query": "service:smiot-smart-farm",
+    "from": "2026-11-15T15:58:30Z",
+    "to": "2026-11-15T16:04:30Z",
+    "coverage": "complete",
+    "count": 1112
+   },
+   {
+    "source": "server_journal",
+    "query": "journalctl 15/11",
+    "from": "2026-11-15T15:50:00Z",
+    "to": "2026-11-15T16:10:00Z",
+    "coverage": "expired",
+    "count": 0,
+    "note": "Log tren may chu chi con tu 2026-11-18T23:16:49Z (kiem tra 28/11)."
+   }
+  ],
+  "incident_id_count": 2,
+  "incident_id_rows": [
+   {
+    "id": "AwAAAaHf87KzFfmiiAAAABhB",
+    "ts": "2026-11-15T16:04:12.595Z",
+    "msg": ""
+   },
+   {
+    "id": "AwAAAaHf9W0BB3VIegAAABhB",
+    "ts": "2026-11-15T16:06:05.825Z",
+    "msg": ""
+   }
+  ],
+  "silences": [
+   {
+    "seconds": 207.1,
+    "last_before": {
+     "id": "AwAAAaHf8GW7uJaEcQAAABhB",
+     "ts": "2026-11-15T16:00:36.283Z",
+     "msg": "[INFO] [smiot.telemetry_health] smiot_sensor_flatline_transition greenhouse_g"
+    },
+    "first_after": {
+     "id": "AwAAAaHf847dqoYEFwAAABhB",
+     "ts": "2026-11-15T16:04:03.421Z",
+     "msg": "[INFO] [OBSERVABILITY] Datadog LLM Observability enabled for ml_app=smiot-smart-farm"
+    }
+   }
+  ]
+ }
+}

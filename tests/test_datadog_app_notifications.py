@@ -13,7 +13,7 @@ import os
 import sys
 import types
 import unittest
-from datetime import datetime, timezone
+from datetime import datetime, timedelta, timezone
 from pathlib import Path
 from unittest import mock
 
@@ -53,10 +53,25 @@ class FakeCollection:
         self.documents = {}
         self.calls = []
         self.incident_documents = {}
+        self.run_documents = {}
         self.incident_updates = []
 
     def find_one(self, query, projection=None):
-        return self.incident_documents.get(query["_id"])
+        return self.incident_documents.get(query["_id"]) or self.run_documents.get(query["_id"])
+
+    def find(self, query, projection=None):
+        rows = [row for row in self.incident_documents.values()
+                if row.get("kind") == query.get("kind")
+                and row.get("scenario_code") == query.get("scenario_code")
+                and row.get("farm_key") == query.get("farm_key")
+                and row.get("node_id") == query.get("node_id")
+                and row.get("synthetic") == query.get("synthetic")
+                and row.get("status") in query["status"]["$in"]
+                and row.get("opened_at") >= query["opened_at"]["$gte"]]
+        class Cursor(list):
+            def limit(self, count):
+                return Cursor(self[:count])
+        return Cursor(rows)
 
     def update_one(self, query, update, upsert=False):
         self.calls.append((query, update, upsert))
@@ -186,6 +201,7 @@ def _load_notification_route():
         "secrets": __import__("secrets"),
         "json": json,
         "datetime": datetime,
+        "timedelta": timedelta,
         "timezone": timezone,
         "collection": lambda _name: _load_notification_route.collection,
         "system_logger": types.SimpleNamespace(exception=lambda *_args, **_kwargs: None),
@@ -208,6 +224,11 @@ class DatadogNotificationRouteTests(unittest.TestCase):
         self.env_patch = mock.patch.dict(os.environ, {"DATADOG_APP_NOTIFICATION_TOKEN": "unit-test-token"})
         self.env_patch.start()
         self.addCleanup(self.env_patch.stop)
+        # The route calls this (real module, real Mongo) only on a verified W7/S2
+        # correlation; keep it hermetic like the rest of the fakes in this file.
+        self.w7_evaluate_patch = mock.patch("service.w7_soil_agent.evaluate_incident_from_mongo")
+        self.w7_evaluate_mock = self.w7_evaluate_patch.start()
+        self.addCleanup(self.w7_evaluate_patch.stop)
 
     def run_route(self, request):
         loop = asyncio.new_event_loop()
@@ -311,6 +332,45 @@ class DatadogNotificationRouteTests(unittest.TestCase):
         self.assertIsNone(document["incident_id"])
         self.assertEqual(document["correlation_status"], "unlinked")
         self.assertEqual(self.collection.incident_updates, [])
+
+    def test_w7_monitor_links_only_one_active_matching_s2_run(self):
+        self.collection.incident_documents["INC-S2"] = {
+            "_id": "INC-S2", "kind": "soil_humidity_spike", "scenario_code": "S2",
+            "farm_key": "greenhouse_j", "node_id": 1, "synthetic": True,
+            "status": "recovering", "scenario_run_id": "run-s2",
+            "opened_at": datetime.now(timezone.utc),
+        }
+        self.collection.run_documents["run-s2"] = {"_id": "run-s2"}
+        response = self.run_route(self.request({
+            "event_id": "w7-run-1", "message": "W7 review", "farm_key": "greenhouse_j",
+            "node_id": "1", "scenario_code": "S2", "monitor_id": "343594187",
+            "synthetic": True, "workflow_run_id": "w7-run-1",
+        }))
+        self.assertEqual(response.status_code, 202)
+        notification = next(iter(self.collection.documents.values()))
+        self.assertEqual(notification["incident_id"], "INC-S2")
+        self.assertEqual(notification["scenario_run_id"], "run-s2")
+        self.assertEqual(notification["correlation_status"], "verified")
+        self.w7_evaluate_mock.assert_called_once_with("INC-S2")
+
+    def test_w7_monitor_stays_unlinked_when_two_active_runs_match(self):
+        for suffix in ("A", "B"):
+            self.collection.incident_documents[f"INC-{suffix}"] = {
+                "_id": f"INC-{suffix}", "kind": "soil_humidity_spike", "scenario_code": "S2",
+                "farm_key": "greenhouse_j", "node_id": 1, "synthetic": True,
+                "status": "open", "scenario_run_id": f"run-{suffix}",
+                "opened_at": datetime.now(timezone.utc),
+            }
+        response = self.run_route(self.request({
+            "event_id": "w7-run-2", "message": "W7 review", "farm_key": "greenhouse_j",
+            "node_id": "1", "scenario_code": "S2", "monitor_id": "343594187",
+            "synthetic": True,
+        }))
+        self.assertEqual(response.status_code, 202)
+        notification = next(iter(self.collection.documents.values()))
+        self.assertIsNone(notification["incident_id"])
+        self.assertEqual(notification["correlation_status"], "unlinked")
+        self.w7_evaluate_mock.assert_not_called()
 
     def test_workflow_event_with_incident_missing_farm_is_stored_unlinked(self):
         self.collection.incident_documents["INC-3"] = {

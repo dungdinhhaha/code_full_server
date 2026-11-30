@@ -545,7 +545,7 @@ def inspect_once() -> list[dict[str, Any]]:
 
     telemetry = collection("telemetry")
     try:
-        from pages.home import state as home_state
+        from service.runtime_state import state as home_state
     except Exception:
         home_state = None
     for farm in FARMS:

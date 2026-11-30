@@ -1,0 +1,25 @@
+[Unit]
+Description=SMIOT independent MQTT telemetry and ACK ingestion
+After=network-online.target mongod.service mosquitto.service
+Wants=network-online.target
+
+[Service]
+Type=simple
+User=smiot
+Group=smiot
+WorkingDirectory=/opt/smiot
+EnvironmentFile=/etc/smiot/app.env
+Environment=SMIOT_PROCESS_ROLE=ingestor
+Environment=SMIOT_MQTT_INGEST_OWNER=worker
+ExecStart=/opt/smiot/.venv/bin/python scripts/local_recovery/ingestor.py
+Restart=on-failure
+RestartSec=5
+UMask=0027
+NoNewPrivileges=true
+PrivateTmp=true
+ProtectSystem=full
+StandardOutput=journal
+StandardError=journal
+
+[Install]
+WantedBy=multi-user.target

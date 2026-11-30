@@ -451,7 +451,7 @@ def seed_demo_history() -> dict[str, int]:
     notification_count = _seed_notifications()
     traceability_count = _seed_traceability()
     try:
-        from pages.home import state
+        from service.runtime_state import state
 
         state["notifications"] = [
             {
@@ -710,7 +710,7 @@ def _on_virtual_control(client: mqtt.Client, userdata: Any, message: mqtt.MQTTMe
                         changed.append("safe_stop_dry_run")
                     if scenario_code == "D2":
                         try:
-                            from pages.home import state as home_state
+                            from service.runtime_state import state as home_state
                             from service.datadog_metrics import emit_health_gauge, metric_tags
                             target_node = node_id or 2
                             status_key = f"node{target_node}_status"
@@ -788,7 +788,7 @@ def _on_virtual_control(client: mqtt.Client, userdata: Any, message: mqtt.MQTTMe
                         farm_state["fault"] = None
                     if run.get("scenario_code") == "D2":
                         try:
-                            from pages.home import state as home_state
+                            from service.runtime_state import state as home_state
                             from service.datadog_metrics import emit_health_gauge, metric_tags
                             fault = home_state.get("fault_stale_cache") or {}
                             if fault.get("scenario_run_id") == scenario_run_id:
@@ -826,7 +826,7 @@ def _on_virtual_control(client: mqtt.Client, userdata: Any, message: mqtt.MQTTMe
         # SYNTHETIC: lenh tiem loi "cache hien thi cu" chi lam sai lop hien thi, khong chan ghi MongoDB.
         ui_fault = command.get("demo_ui_fault")
         if ui_fault in ("stale_cache", "normal"):
-            from pages.home import state as home_state
+            from service.runtime_state import state as home_state
             node = int(command.get("node", 1)); farm = str(command.get("farm", "greenhouse_a"))
             if ui_fault == "stale_cache":
                 minutes = max(1, min(int(command.get("minutes", 6)), 30))
@@ -1004,7 +1004,7 @@ def _on_virtual_control(client: mqtt.Client, userdata: Any, message: mqtt.MQTTMe
             # This command is intentionally kept in the same pending-command
             # ledger as a real farm/control command so the timeout checker can
             # emit W9 evidence and a later matching ACK can close it.
-            from pages.home import state as home_state
+            from service.runtime_state import state as home_state
             pending = home_state.setdefault("actuator_pending_by_command", {})
             now = time.time()
             record_id = f"{command_id}|q0"
@@ -1098,15 +1098,15 @@ def _farm_sensor_payload(farm_key: str, rng: random.Random, total: dict[str, Any
         "at": round(29.2 + offset + rng.uniform(-0.5, 0.5), 1),
         "ah": round(76 + rng.uniform(-2.0, 2.0), 1),
         "st": round(26.5 + offset * 0.2 + rng.uniform(-0.4, 0.4), 1),
-        "sh": round(42 + rng.uniform(-1.5, 1.5), 1),
-        "sec": round(1.3 + rng.uniform(-0.07, 0.07), 2),
+        "sh": round(55 + rng.uniform(-1.5, 1.5), 1),
+        "sec": round(1.6 + rng.uniform(-0.07, 0.07), 2),
     }
     node2 = {
         "at": round(29.7 + offset + rng.uniform(-0.5, 0.5), 1),
         "ah": round(79 + rng.uniform(-2.0, 2.0), 1),
         "st": round(26.2 + offset * 0.2 + rng.uniform(-0.4, 0.4), 1),
-        "sh": round(40 + rng.uniform(-1.4, 1.4), 1),
-        "sec": round(1.2 + rng.uniform(-0.07, 0.07), 2),
+        "sh": round(53 + rng.uniform(-1.4, 1.4), 1),
+        "sec": round(1.55 + rng.uniform(-0.07, 0.07), 2),
     }
     now = datetime.now(timezone.utc)
     timestamp = now.isoformat(timespec="milliseconds").replace("+00:00", "Z")
@@ -1292,8 +1292,8 @@ def _farm_sensor_payload(farm_key: str, rng: random.Random, total: dict[str, Any
         payload["lot_id"] = lot_id or VIRTUAL_LOT_IDS.get(farm_key)
     if device_key:
         channel_by_device = {
-            "node1": ("id6", {"node1": node1}),
-            "node2": ("id6", {"node2": node2}),
+            "node1": ("id6", {"node1": payload["id6"]["node1"]}),
+            "node2": ("id6", {"node2": payload["id6"]["node2"]}),
             "flow": ("id3", payload["id3"]),
             "ec": ("id4", payload["id4"]),
             "ph": ("id5", payload["id5"]),

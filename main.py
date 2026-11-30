@@ -52,19 +52,30 @@ start_background_scheduler()
 
 # Demo data is isolated by stable demo identifiers and contains no pump commands.
 from service.demo_mode import start_demo_mode
-start_demo_mode()
+if os.getenv("SMIOT_MQTT_INGEST_OWNER", "app") != "worker":
+    start_demo_mode()
 
 # Poll Mongo independently from MQTT so a silent telemetry stream stays observable.
 from service.telemetry_health import start_telemetry_health_watchdog
-start_telemetry_health_watchdog()
+if os.getenv("SMIOT_MQTT_INGEST_OWNER", "app") != "worker":
+    start_telemetry_health_watchdog()
 
 # Publish detector liveness independently from MQTT callbacks/findings.
 from service.detector_heartbeat import start_detector_heartbeat
-start_detector_heartbeat()
+if os.getenv("SMIOT_MQTT_INGEST_OWNER", "app") != "worker":
+    start_detector_heartbeat()
 
 # ── 1. Thêm Middleware Access Log ──
 from service.middleware import AccessLogMiddleware
 app.add_middleware(AccessLogMiddleware)
+
+@app.middleware('http')
+async def retire_external_monitoring_routes(request, call_next):
+    if request.url.path.startswith('/api/integrations/datadog/'):
+        from fastapi.responses import JSONResponse
+        return JSONResponse(status_code=410, content={"detail": "External monitoring integration retired; use local recovery."})
+    return await call_next(request)
+
 
 # ── 2. Cấu hình Global Exception Handler (Bắt mọi lỗi gửi qua Telegram) ──
 import sys
@@ -1260,9 +1271,9 @@ if __name__ in {"__main__", "__mp_main__"}:
     storage_secret = resolve_storage_secret(os.environ, system_logger)
     ui.run(
         session_middleware_kwargs=session_middleware_kwargs(os.environ),
-        title='SMIOT System',
+        title='UTH · SMIOT',
         port=8080,
-        favicon='📊',
+        favicon=str(Path(__file__).parent / 'static' / 'uth-logo.png'),
         reload=False,
         storage_secret=storage_secret,
         reconnect_timeout=_seconds_from_env("SMIOT_RECONNECT_TIMEOUT", 90),

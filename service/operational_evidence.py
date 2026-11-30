@@ -12,7 +12,7 @@ STATES = {"requested", "published", "acknowledged", "failed", "verified"}
 ORDER = {"requested": 1, "published": 2, "acknowledged": 3, "verified": 4, "failed": 5}
 # Single source of truth for action_ledger.action. incident_blackbox's $jsonSchema
 # validator imports this tuple so runtime and schema cannot drift apart.
-LEDGER_ACTIONS = ("HOLD", "CLEAR", "SAFE_STOP", "SET_OUTPUTS", "SET_VALVE", "SET_VENT", "SET_INVERTER")
+LEDGER_ACTIONS = ("HOLD", "CLEAR", "SAFE_STOP", "SET_OUTPUTS", "SET_VALVE", "SET_VENT", "SET_INVERTER", "APP_START")
 LEDGER_ACTION_SET = frozenset(LEDGER_ACTIONS)
 
 
@@ -24,7 +24,7 @@ def record_action_event(payload: dict[str, Any], event_state: str) -> bool:
     if not command_id or len(command_id) > 200:
         raise ValueError("command_id is required")
     action = str(payload.get("action", ""))
-    if action not in LEDGER_ACTION_SET:
+    if action not in LEDGER_ACTION_SET or action == "APP_START":
         raise ValueError("unsupported safety action")
     farm_key = str(payload.get("farm_key", "greenhouse_a"))
     from service.farm_registry import FARM_KEYS

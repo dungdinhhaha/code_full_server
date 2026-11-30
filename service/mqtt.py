@@ -1,7 +1,7 @@
 import json
 import os
 import paho.mqtt.client as mqtt
-from pages.home import state
+from service.runtime_state import state
 from datetime import datetime, timedelta, timezone
 import time
 import threading
@@ -12,6 +12,12 @@ from service.observability import inject_mqtt_trace_context, traced, traced_mqtt
 logger = get_logger("MQTT")
 
 mqtt_client = None
+
+
+def owns_ingestion():
+    return (os.getenv("SMIOT_MQTT_INGEST_OWNER", "app") != "worker"
+            or os.getenv("SMIOT_PROCESS_ROLE", "app") == "ingestor")
+
 
 
 def prepare_actuator_command(topic, payload_dict, timeout_seconds=None):
@@ -248,8 +254,13 @@ def add_notification(msg_text, category="system", severity="info"):
         print(f"⚠️ Lỗi publish notification MQTT: {e}")
 
 
-MQTT_BROKER = "localhost" # Server đóng vai trò là broker
-MQTT_PORT = 1883
+MQTT_BROKER = os.getenv("MQTT_HOST") or os.getenv("MQTT_BROKER") or "127.0.0.1"
+try:
+    MQTT_PORT = int(os.getenv("MQTT_PORT", "1883"))
+    if not 1 <= MQTT_PORT <= 65535:
+        raise ValueError("out of range")
+except ValueError:
+    raise ValueError("MQTT_PORT must be an integer from 1 to 65535") from None
 
 def parse_utc_to_local(time_str):
     if not time_str:
@@ -976,6 +987,24 @@ def on_message(client, userdata, msg):
 
         topic = msg.topic
         payload = json.loads(msg.payload.decode())
+        if not owns_ingestion():
+            # The app receives live UI feedback; only the independent worker
+            # writes canonical telemetry/scenario evidence and runs detectors.
+            if topic == "farm/data":
+                process_farm_data(payload)
+            elif topic == "farm/sensor":
+                from service.farm_registry import FARM_KEYS_BY_LABEL
+                farm = FARM_KEYS_BY_LABEL.get(state.get("selected_farm", "Greenhouse A"), "greenhouse_a")
+                if payload.get("farm_key", "greenhouse_a") == farm:
+                    process_farm_sensor(payload)
+            elif topic == "farm/status":
+                _record_matching_actuator_ack(payload, source="device_readback")
+                process_farm_status(payload)
+            elif topic == "farm/command/ack":
+                _record_matching_actuator_ack(payload, source="ack")
+            trigger_ui_update()
+            return
+
 
         if topic == "farm/demo/device_profile/ack":
             _record_virtual_device_profile_ack(payload)
@@ -1532,7 +1561,7 @@ def start_mqtt():
     global mqtt_client
     # Keep the broker session across app restarts so QoS 1 telemetry published
     # while this process is down is delivered when it reconnects.
-    client = mqtt.Client(client_id="smiot-mongo-ingest-v1", clean_session=False)
+    client = mqtt.Client(client_id=("smiot-mongo-ingest-v1" if owns_ingestion() else "smiot-web-feedback-v1"), clean_session=False)
     mqtt_client = client
     client.on_message = on_message
     def on_connect(connected_client, userdata, flags, rc):

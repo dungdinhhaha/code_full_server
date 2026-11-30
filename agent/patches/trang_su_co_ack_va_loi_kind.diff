@@ -1,0 +1,127 @@
+--- a/pages/incident.py
++++ b/pages/incident.py
+@@ -75,6 +75,18 @@
+     return KIND_NAMES.get(str(kind or ""), str(kind) if kind else UNKNOWN)
+ 
+ 
++# Cac loai su co KHONG gui lenh toi thiet bi: khong co ACK de cho, hoan thanh dua vao bang chung phuc hoi.
++# Ca 2, 8, 9 (va tinh huong dien tap khac) van giu buoc ACK.
++NO_ACK_KINDS = frozenset({
++    "false_offline", "service_down", "soil_humidity_spike", "soil_humidity_out_of_range",
++    "dependency_degraded", "detector_heartbeat_missing", "ai_provider_failure",
++})
++
++
++def needs_ack(kind: Any) -> bool:
++    return str(kind or "") not in NO_ACK_KINDS
++
++
+ SAFETY_RULE_BY_KIND = {
+     "dependency_degraded": "Chỉ xử lý dependency đã xác định lỗi; nếu chưa rõ thì không làm gì thêm.",
+     "detector_heartbeat_missing": "Báo và chuyển cấp; không nhận detector đã cô lập khi cùng tiến trình ứng dụng.",
+@@ -845,6 +857,8 @@
+         reason = {"open": "Chưa có lệnh an toàn được ACK.",
+                   "holding": "Đã giữ an toàn; chưa có bằng chứng phục hồi.",
+                   "recovering": "Đang chờ số đo mới và kiểm tra phục hồi."}[status]
++        if status == "open" and not needs_ack(inc.get("kind")):
++            reason = "Chưa có bằng chứng phục hồi."
+         return V_OPEN_LEVEL[status], V_OPEN[status], reason
+     if status == "observed":
+         return "info", V_OBSERVED, "Mới quan sát được tín hiệu; chưa có kết luận hay bằng chứng phục hồi."
+@@ -1141,9 +1155,9 @@
+         step("Datadog", has[2], "Có monitor, workflow hoặc trace" if has_dd else "Chưa gắn"),
+         step("Bối cảnh", has[1], f"{len(points)} mẫu" if points else ("Health check: app, MongoDB, MQTT và telemetry khỏe" if recovery_context else "Chưa có mẫu")),
+         step("Quyết định", has[3], f"{len(decisions)} bản ghi" if decisions else ("GUARDED_RECOVERY · verifier passed" if verified_recovery else ("Có ghi nhận" if has[3] else "Chưa ghi nhận"))),
+-        ack_step, rec_step,
++        *([ack_step] if needs_ack(inc.get("kind")) else []), rec_step,
+     ]
+-    return {"verdict": verdict, "commands": commands, "decisions": decisions, "points": points,
++    return {"needs_ack": needs_ack(inc.get("kind")), "verdict": verdict, "commands": commands, "decisions": decisions, "points": points,
+             "traces": traces, "observations": observations, "has": has, "chain": chain,
+             "phases": build_phases(inc, verdict, commands, traces, observations, dd)}
+ 
+@@ -1217,7 +1231,8 @@
+     sent = [c for c in commands if c.get("sent_at") or c.get("acked_at")]
+     names = [f"{c['label'].split(' (')[-1].rstrip(')') if '(' in c['label'] else c['label']} "
+              f"{fmt_time(c.get('sent_at') or c.get('acked_at'), with_date=False)}" for c in sent[:3]]
+-    line1 = ", ".join(names) if names else "Chưa ghi nhận lệnh nào"
++    line1 = ", ".join(names) if names else (
++        "Chưa ghi nhận lệnh nào" if needs_ack(inc.get("kind")) else "Không gửi lệnh tới thiết bị")
+     took = format_gap(inc.get("opened_at"), inc.get("recovered_at")) if verdict[0] == "ok" else None
+     respond = {"key": "respond", "title": "3 · Phản ứng", "owner": "mongo", "line1": line1,
+                "line2": f"Phục hồi sau {took}" if took else None}
+@@ -1359,7 +1374,7 @@
+     """Trang thai 3 pha (done | wait | none) tu case_file_state, chi theo du lieu cua dung ho so."""
+     has = st["has"]
+     respond = "none"
+-    if st["verdict"][0] == "ok" and st["commands"]:
++    if st["verdict"][0] == "ok" and (st["commands"] or not st.get("needs_ack", True)):
+         respond = "done"
+     elif st["commands"] or st["decisions"] or has[3]:
+         respond = "wait"
+@@ -1385,7 +1400,9 @@
+         return cached[1]
+     try:
+         st = case_file_state(build_incident_timeline(incident_id))
+-        flags = {"known": True, "complete": all(st["has"]),
++        # has[4] la "co lenh": chi tinh voi ca can ACK.
++        required = [ok for i, ok in enumerate(st["has"]) if i != 4 or st.get("needs_ack", True)]
++        flags = {"known": True, "complete": all(required),
+                  "downgrade": st["verdict"][2] == SAMPLES_CONTRADICT_REASON, "dots": phase_dots(st)}
+     except Exception:
+         flags = {"known": False, "complete": False, "downgrade": False, "dots": None}
+@@ -1986,6 +2003,7 @@
+ 
+ def _phase_investigate(inc: dict[str, Any], tl: dict[str, Any], dd: dict[str, Any] | None, st: dict[str, Any],
+                        events: list[dict[str, Any]], impact: dict[str, Any], lots: list[dict[str, Any]]) -> None:
++    kind = inc.get("kind")  # sua o ban xem truoc: ban tren may chu thieu dong nay (NameError)
+     farm_key = inc.get("farm_key")
+     has_farm = bool(farm_key) and farm_key != "_system"
+     top = (dd or {}).get("reason")
+@@ -2133,9 +2151,13 @@
+             ui.label(f"Quy tắc của loại sự cố này (cấu hình, không phải bản ghi của hồ sơ): {rule}").classes("sm-note")
+ 
+         # Lenh va ACK
+-        _block_title("Lệnh và ACK")
++        with_ack = needs_ack(kind)
++        _block_title("Lệnh và ACK" if with_ack else "Hành động đã thực hiện")
+         if not st["commands"]:
+-            _missing("lệnh điều khiển nào")
++            if with_ack:
++                _missing("lệnh điều khiển nào")
++            else:
++                ui.label("Ca này không gửi lệnh tới thiết bị nên không cần ACK.").classes("sm-note")
+         for cmd in st["commands"]:
+             with ui.element("div").classes("inc-cmd"):
+                 with ui.element("div").classes("inc-cmd-head"):
+@@ -2153,6 +2175,9 @@
+                            ("Lệnh hoàn tất", fmt_time(cmd.get("acked_at")) if cmd.get("acked_at") else None),
+                            ("Health verifier", "Đã xác minh" if cmd.get("verified_at") else None)])
+                     ui.label("Đây là lệnh phục hồi ứng dụng trên EC2 qua SSM, không phải lệnh điều khiển thiết bị; healthz, MongoDB, MQTT và mẫu mới đã được kiểm tra.").classes("sm-note")
++                elif not with_ack:
++                    facts([("Trạng thái trong sổ lệnh", cmd.get("status")),
++                           ("Lúc xác minh", fmt_time(cmd.get("verified_at")) if cmd.get("verified_at") else None)])
+                 else:
+                     is_hold = cmd["origin"] == "action_ledger" and cmd["label"] == ACTION_LABELS["HOLD"]
+                     command_chain(cmd["status"], sent_at=cmd["sent_at"], acked_at=cmd["acked_at"],
+@@ -2161,7 +2186,10 @@
+         for text in command_explanations(st["commands"], events, st["verdict"]):
+             ui.label(text).classes("sm-note")
+         if any(c.get("origin") == "ssm_recovery" for c in st["commands"]):
+-            source_note("Nguồn: bản ghi xác minh MongoDB và AWS Systems Manager. Mã lệnh SSM là bằng chứng chạy trên EC2; không phải ACK từ thiết bị.")
++            source_note("Nguồn: bản ghi xác minh MongoDB và AWS Systems Manager. Mã lệnh SSM là bằng chứng chạy trên EC2."
++                        + (" Không phải ACK từ thiết bị." if with_ack else ""))
++        elif st["commands"] and not with_ack:
++            source_note("MongoDB, action_ledger và scenario_run_events của riêng hồ sơ này.")
+         elif st["commands"]:
+             source_note("MongoDB, action_ledger và scenario_run_events của riêng hồ sơ này. ACK không đồng nghĩa đã xác minh kết quả. Thiết bị ảo.")
+ 
+@@ -2338,7 +2366,7 @@
+                     ui.label(phase["line1"]).classes("ph-1")
+                     if phase["line2"]:
+                         ui.label(phase["line2"]).classes("ph-2")
+-        with ui.expansion("Chi tiết sáu bước bằng chứng").classes("w-full"):
++        with ui.expansion(f"Chi tiết {'sáu' if len(st['chain']) == 6 else 'năm'} bước bằng chứng").classes("w-full"):
+             evidence_chain(st["chain"])
+ 
+     _phase_detect(inc, dd, st, events, impact)

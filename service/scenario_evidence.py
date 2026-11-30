@@ -323,7 +323,10 @@ def record_scenario_ack(payload: dict[str, Any], *, db=None, now: datetime | Non
             # W2 on the Velxio sensor needs a matching profile ACK and several
             # new normal samples. The generic one-sample verifier must not
             # close it before the dedicated workflow has checked those facts.
-            if not (farm_key == "greenhouse_j" and scenario_type == "soil_flatline"):
+            w7_owned = db["operational_incidents"].find_one(
+                {"_id": incident_id, "kind": "soil_humidity_spike",
+                 "w7_profile_recovery.status": "stop_requested"}, {"_id": 1})
+            if not w7_owned and not (farm_key == "greenhouse_j" and scenario_type == "soil_flatline"):
                 _verify_post_scenario_telemetry(
                     db, incident_id=incident_id, run_id=run_id, farm_key=farm_key,
                     node_id=node_id, stopped_at=ended_at or ack_at,

@@ -1,15 +1,10 @@
-"""Optional DogStatsD metrics for SMIOT telemetry.
-
-Metrics are disabled by default. Enable them with DATADOG_METRICS_ENABLED=true
-after a Datadog Agent with DogStatsD enabled is running on the configured host.
-"""
+"""Legacy import compatibility for local SMIOT operational metrics."""
 
 from __future__ import annotations
 
 import math
 import os
 import re
-import socket
 from pathlib import Path
 
 try:
@@ -21,9 +16,8 @@ except ImportError:
 
 
 def _enabled() -> bool:
-    return os.getenv("DATADOG_METRICS_ENABLED", "false").strip().lower() in {
-        "1", "true", "yes", "on"
-    }
+    # Compatibility module; every metric now goes to the local Mongo store.
+    return True
 
 
 def _tag_value(value: object) -> str:
@@ -32,18 +26,8 @@ def _tag_value(value: object) -> str:
 
 
 def _send_gauge(metric: str, value: object, tags: list[str]) -> None:
-    try:
-        number = float(value)
-        if not math.isfinite(number):
-            return
-        host = os.getenv("DD_AGENT_HOST", "127.0.0.1")
-        port = int(os.getenv("DD_DOGSTATSD_PORT", "8125"))
-        message = f"{metric}:{number}|g|#{','.join(tags)}".encode("utf-8")
-        with socket.socket(socket.AF_INET, socket.SOCK_DGRAM) as client:
-            client.sendto(message, (host, port))
-    except (OSError, TypeError, ValueError):
-        # Telemetry ingestion must continue even if Datadog is unavailable.
-        return
+    from service.local_observability import record_metric
+    record_metric(metric, value, tags)
 
 
 def metric_tags(farm_key: str, node_id: int, source: str) -> list[str]:
@@ -77,16 +61,8 @@ def emit_detector_gauge(metric: str, value: object, tags: list[str] | None = Non
 
 def emit_count(metric: str, tags: list[str] | None = None, value: int = 1) -> None:
     """Emit a bounded DogStatsD count for real app state transitions."""
-    if not _enabled():
-        return
-    try:
-        host = os.getenv("DD_AGENT_HOST", "127.0.0.1")
-        port = int(os.getenv("DD_DOGSTATSD_PORT", "8125"))
-        message = f"{metric}:{int(value)}|c|#{','.join(tags or [])}".encode("utf-8")
-        with socket.socket(socket.AF_INET, socket.SOCK_DGRAM) as client:
-            client.sendto(message, (host, port))
-    except (OSError, TypeError, ValueError):
-        return
+    from service.local_observability import record_metric
+    record_metric(metric, value, tags or [], count=True)
 
 
 def emit_node_metrics(farm_key: str, node_id: int, node: dict, source: str = "device_unclassified") -> None:

@@ -39,27 +39,15 @@ class KeysMissing(Exception):
 
 
 def _keys() -> tuple[str, str]:
-    return ((os.getenv("DD_API_KEY") or os.getenv("DATADOG_API_KEY") or "").strip(),
-            (os.getenv("DD_APP_KEY") or os.getenv("DATADOG_APP_KEY") or "").strip())
+    return "", ""
 
 
 def keys_configured() -> bool:
-    api, app = _keys()
-    return bool(api and app)
+    return False
 
 
 def _get(path: str, params: dict[str, Any] | None = None) -> Any:
-    """GET only. Raises KeysMissing when the keys are not configured."""
-    api, app = _keys()
-    if not api or not app:
-        raise KeysMissing()
-    url = "https://api.datadoghq.com" + path
-    if params:
-        url += "?" + urllib.parse.urlencode(params)
-    req = urllib.request.Request(url, method="GET", headers={
-        "DD-API-KEY": api, "DD-APPLICATION-KEY": app, "Accept": "application/json"})
-    with urllib.request.urlopen(req, timeout=REQUEST_TIMEOUT) as res:
-        return json.loads(res.read().decode("utf-8"))
+    raise KeysMissing("External integration retired; use local evidence")
 
 
 def reason_of(exc: BaseException, *, not_found: str | None = None) -> str:
@@ -350,3 +338,7 @@ def read_incident_snapshot(incident: dict[str, Any]) -> dict[str, Any]:
 
     _CACHE[cache_key] = (now, result)
     return result
+
+
+# Historical callers use the local source as well; no external request is made.
+from service.local_observability import read_incident_snapshot, read_monitor_overview
